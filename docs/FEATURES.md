@@ -9,6 +9,40 @@ Self-hostable scheduling, estimates, dispatch, and invoicing for independent ser
 - Issue invoices, export receipts and work orders, collect a Stripe payment, schedule reminders, and review open balances. Customer links cover estimates, jobs, and invoices.
 - Set recurring service intervals, generate the next visit, and use reports and CSV exports for jobs and recorded payments.
 
+## Workflow screenshots
+
+These screenshots show the app in the seeded demo with fictional records.
+
+### Dispatch overview
+
+The office can see new requests, estimates that need follow-up, scheduled work, and open invoices.
+
+![Home service dashboard with requests, estimates, active visits, and open invoices](screenshots/desktop-workspace.png)
+
+### Request service
+
+The customer submits the service address and describes the work they need.
+
+![Mobile service request form with address and work description fields](screenshots/mobile-request.png)
+
+### Accept an estimate
+
+Customers can review the estimate and record their acceptance from the link.
+
+![Customer portal confirming acceptance of a home service estimate](screenshots/accepted-estimate.png)
+
+### Schedule a technician
+
+The office turns the accepted estimate into a scheduled visit and assigns a technician.
+
+![Scheduled job in the staff workspace showing the assigned technician and visit details](screenshots/scheduled-job.png)
+
+### Pay the invoice
+
+After the technician completes the job, the customer can pay the invoice from their portal.
+
+![Paid home service invoice in the customer portal after a simulated checkout](screenshots/paid-invoice.png)
+
 ## Shared features
 
 - Private staff workspace, date and location controls, scoped access, responsive forms, and a printable view where an operational document is useful.
