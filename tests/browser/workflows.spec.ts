@@ -16,7 +16,7 @@ const uniqueEmail = (prefix:string) => prefix+"-"+randomUUID().slice(0,8)+"@exam
 
 const testWithGuest = test.extend<{guest:Page}>({
   guest: async ({browser,baseURL},runWithGuest) => {
-    const page = await browser.newPage({baseURL});
+    const page = await browser.newPage({baseURL,viewport:{width:1360,height:940}});
     try { await runWithGuest(page); }
     finally { await page.close(); }
   },
@@ -164,12 +164,15 @@ testWithGuest("category workflow from public form to a persisted outcome",async 
     const estimate = await save(page,"Create estimate");
     await guest.goto(await openLink(page));
     await accept(guest,"Accept estimate");
+    await guest.screenshot({path:"artifacts/accepted-estimate.png",animations:"disabled",fullPage:true});
     await page.goto("/workspace?record="+estimate.id);
     await dialog(page).getByRole("button",{name:"Schedule a job",exact:true}).click();
     await dialog(page).getByLabel("Status",{exact:true}).selectOption("scheduled");
     await dialog(page).getByLabel("Riley Chen",{exact:true}).check();
     await timeFields(page);
     const job = await save(page,"Create job");
+    await expect(dialog(page).getByRole("heading",{name:job.title,exact:true})).toBeVisible();
+    await page.screenshot({path:"artifacts/scheduled-job.png",animations:"disabled",fullPage:true});
     await dialog(page).getByLabel("Status",{exact:true}).selectOption("completed");
     await dialog(page).getByLabel("Work performed",{exact:true}).fill("Replaced filter and verified thermostat.");
     await save(page,"Save changes");
@@ -180,6 +183,7 @@ testWithGuest("category workflow from public form to a persisted outcome",async 
     await guest.goto(await openLink(page));
     await pay(guest,/^Pay invoice/);
     await expect(guest.getByRole("main").getByText("Paid",{exact:true}).first()).toBeVisible();
+    await guest.screenshot({path:"artifacts/paid-invoice.png",animations:"disabled",fullPage:true});
     return;
   }
   if (slug === "tenant-maintenance") {
