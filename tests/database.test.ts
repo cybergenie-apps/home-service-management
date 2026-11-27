@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { loadEnvFile } from "node:process";
 import { createClient } from "@supabase/supabase-js";
 import { admin, first, integrationsMode, must, publicConfig } from "../lib/database";
+import { definition } from "../lib/definition";
 import type { AppRecord, Charge } from "../lib/model";
 
 loadEnvFile(".env.local");
@@ -67,3 +68,35 @@ try {
   must(await db.from("app_records").delete().eq("id",resource.id));
 }
 console.log("✓ Concurrent capacity, expired-hold reconciliation, and idempotent payment events");
+
+
+if (definition.slug === "studio-booking") {
+  const passId = randomUUID();
+  const bookingId = randomUUID();
+  const renewalId = "evt_renewal_" + passId;
+  const failedId = "evt_failed_" + passId;
+  must(await db.from("app_records").insert([{id:passId,kind:"pass",title:"Synthetic membership cycle",status:"active",
+    customer_id:fixture.ids.member,data:{credits:5}},
+    {id:bookingId,kind:"enrollment",title:"Synthetic previous-cycle visit",status:"checked_in",customer_id:fixture.ids.member}]));
+  const charge = first(must(await db.from("app_payments").insert({record_id:passId,purpose:"membership",amount:5000,
+    currency:"usd",status:"paid",period:"month",provider_subscription:"sub_cycle_fixture"}).select("*").single()) as Charge|null);
+  try {
+    must(await db.from("app_credit_uses").insert({pass_id:passId,enrollment_id:bookingId,cycle:0}));
+    const next = {p_event_id:renewalId,p_payment:charge.id,p_category:"renewal",p_amount:5000,p_currency:"usd",
+      p_checkout:null,p_intent:null,p_subscription:"sub_cycle_fixture",p_occurred_at:10};
+    assert.equal(must(await db.rpc("app_apply_payment",next)),"active");
+    assert.equal(must(await db.rpc("app_apply_payment",next)),"duplicate");
+    const renewed = first(must(await db.from("app_records").select("*").eq("id",passId).single()) as AppRecord|null);
+    assert.equal(renewed.data.credit_cycle,1);
+    assert.deepEqual(must(await db.from("app_credit_uses").select("enrollment_id").eq("pass_id",passId).eq("cycle",1)),[]);
+    assert.equal(must(await db.rpc("app_apply_payment",{...next,p_event_id:failedId,p_category:"renewal_failed",p_occurred_at:20})),"overdue");
+    const failed = first(must(await db.from("app_records").select("*").eq("id",passId).single()) as AppRecord|null);
+    assert.equal(failed.status,"overdue");
+  } finally {
+    must(await db.from("app_provider_events").delete().in("id",[renewalId,failedId]));
+    must(await db.from("app_credit_uses").delete().eq("pass_id",passId));
+    must(await db.from("app_payments").delete().eq("record_id",passId));
+    must(await db.from("app_records").delete().in("id",[bookingId,passId]));
+  }
+  console.log("✓ Recurring membership renewal resets credits and failed billing marks the pass overdue");
+}

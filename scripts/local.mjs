@@ -23,8 +23,9 @@ function cli(args) {
 }
 
 console.log("Starting the local Supabase containers and applying migrations…");
-cli(["start"]);
-if (ci) cli(["db","reset"]);
+const excluded = "studio,imgproxy,postgres-meta,realtime,edge-runtime,logflare,vector,supavisor";
+cli(ci ? ["start","--exclude",excluded] : ["start"]);
+console.log("Local services started. Reading the demo connection settings…");
 const status = cli(["status","-o","env"]);
 const values = Object.fromEntries(status.split(/\r?\n/).map((line) => line.match(/^([A-Z_]+)=["']?([^"']*)["']?$/)).filter(Boolean).map((match) => [match[1],match[2]]));
 const api = values.API_URL ?? values.SUPABASE_URL;

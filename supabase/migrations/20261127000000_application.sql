@@ -355,7 +355,7 @@ declare
   result public.app_payments;
 begin
   select * into row_data from public.app_records where id = p_record for update;
-  if row_data.id is null or row_data.version <> p_version or row_data.status in ('cancelled','archived','refunded')
+  if row_data.id is null or row_data.version <> p_version or row_data.status in ('cancelled','archived','refunded','void','declined','ended')
     or row_data.hold_until <= now() then
     raise exception 'PAYMENT: The record changed or its hold expired. Refresh it before collecting payment.';
   end if;
@@ -436,7 +436,7 @@ begin
     select resource_id from public.app_allocations where record_id = item.id
   ) order by id for update;
   if p_amount is distinct from pay.amount or p_currency is distinct from pay.currency or
-    item.status in ('cancelled','archived','expired','refunded') or item.hold_until <= clock_timestamp() then
+    item.status in ('cancelled','archived','expired','refunded','void','declined','ended') or item.hold_until <= clock_timestamp() then
     update public.app_payments set status='issue',provider_intent=p_intent,
       provider_subscription=p_subscription,paid_at=now() where id=pay.id;
     update public.app_records set data = data || jsonb_build_object('payment_status','needs_review'),
