@@ -137,9 +137,9 @@ export function FieldInput({field,value,change,records,people,choices,timezone,p
   const type = types[field.type as keyof typeof types] ?? "text";
   return <label htmlFor={id} className={"field"+(field.type === "textarea" ? " wide" : "")}>
     <span>{field.label}{field.required ? <span className="required" aria-hidden="true"> *</span> : null}</span>
-    {field.type === "textarea" ? <textarea id={id} rows={3} value={input} required={field.required} maxLength={6000}
+    {field.type === "textarea" ? <textarea id={id} aria-label={field.label} rows={3} value={input} required={field.required} maxLength={6000}
       onChange={(event) => change(event.target.value)}/>
-    : ["select","reference","person"].includes(field.type) ? <select id={id} required={field.required} value={input}
+    : ["select","reference","person"].includes(field.type) ? <select id={id} aria-label={field.label} required={field.required} value={input}
       onChange={(event) => change(event.target.value)}>
       <option value="">Choose an option</option>
       {(field.type === "select" ? (field.choices ?? []).map((item) => ({id:item,title:item})) : options).map((item) =>
@@ -148,7 +148,7 @@ export function FieldInput({field,value,change,records,people,choices,timezone,p
     </select>
     : <div className={field.type === "money" ? "currency-field" : undefined}>
       {field.type === "money" ? <span aria-hidden="true">$</span>:null}
-      <input id={id} type={type} value={valueForDisplay} required={field.required}
+      <input id={id} aria-label={field.label} type={type} value={valueForDisplay} required={field.required}
         min={field.min} max={field.max} maxLength={field.type === "text" ? 300 : undefined}
         step={field.type === "integer" ? 1 : field.type === "money" || field.type === "percent" ? 0.01 : undefined}
         onChange={(event) => change(event.target.value)}/>

@@ -13,7 +13,7 @@ export default defineConfig({
   expect:{timeout:10000},
   reporter:[["list"],["html",{open:"never"}]],
   use:{
-    baseURL:url,headless:true,trace:"retain-on-failure",screenshot:"only-on-failure",
+    baseURL:url,headless:true,actionTimeout:12000,navigationTimeout:25000,trace:"retain-on-failure",screenshot:"only-on-failure",
     viewport:{width:1360,height:940},
     channel:process.env.PLAYWRIGHT_CHROME === "1" ? "chrome" : undefined,
     launchOptions:process.env.CHROMIUM_PATH ? {executablePath:process.env.CHROMIUM_PATH}:undefined,

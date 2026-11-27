@@ -23,7 +23,7 @@ const auth = await guest.auth.signInWithPassword({email:fixture.guestEmail,passw
 assert.equal(auth.error,null,"A synthetic customer can use Supabase Auth.");
 assert.equal((await staff.auth.signInWithPassword({email:fixture.scopedEmail,password:fixture.password})).error,null);
 assert.deepEqual(must(await guest.from("app_records").select("id")),[],"Customers use the filtered API, not raw sensitive records.");
-assert.deepEqual(must(await staff.from("app_records").select("id").eq("id",fixture.ids.otherRecord)),[]);
+assert.deepEqual(must(await staff.from("app_records").select("id").eq("id",fixture.ids.remote)),[]);
 assert.ok((await anon.from("app_records").select("id")).error,"Anonymous callers cannot read application records.");
 const unauthorized = await guest.rpc("app_save_record",{p_actor:null,p_row:{id:randomUUID(),kind:"job",title:"Guest write",status:"new"}});
 assert.ok(unauthorized.error,"Authenticated customers cannot directly invoke privileged mutation.");

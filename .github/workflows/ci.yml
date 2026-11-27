@@ -43,6 +43,6 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
           path: |
-            artifacts/
+            artifacts/*.png
             test-results/
             playwright-report/
