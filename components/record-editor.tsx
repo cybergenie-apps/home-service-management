@@ -2,8 +2,9 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
+import { ServiceSteps } from "./service-steps";
 import type { AppRecord, Charge, Conversion, Entity, EventRow, FileRow, MessageRow, PaymentPurpose, PortalView, Profile, RecordDraft } from "@/lib/model";
-import { allowedStates, isOperator, labelFor, numberValue, stringValue } from "@/lib/model";
+import { allowedStates, isOperator, labelFor, numberValue, stringValue, valueArray } from "@/lib/model";
 import { allowedPayments } from "@/lib/payment-rules";
 import { centsInput, fieldToDraft } from "@/lib/validation";
 import {
@@ -19,8 +20,10 @@ type Details = {files:FileRow[];events:EventRow[];messages:MessageRow[];payments
 type Checkout = {payment:string;amount:number;mode:"demo" | "stripe";url:string|null};
 
 function beginning(entity:Entity,record?:AppRecord,initial?:RecordDraft) {
-  return {...Object.fromEntries(entity.fields.map((field) => [field.key,record?.data[field.key] !== undefined
-    ? fieldToDraft(field,record.data[field.key]) : defaultValue(field)])),...initial?.data};
+  const data = Object.fromEntries(entity.fields.map((field) => [field.key,record?.data[field.key] !== undefined
+    ? fieldToDraft(field,record.data[field.key]) : defaultValue(field)]));
+  if (entity.key === "job" && record) data.checked_steps = valueArray(record.data.checked_steps);
+  return {...data,...initial?.data};
 }
 
 export function RecordEditor({entity,record,initial,records,people,profile,zone,mode,onClose,onSave,onConvert,onOpen,reload}:Props) {
@@ -139,6 +142,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
     : entity.states;
   const related = id ? records.filter((row)=>row.parent_id===id || row.data.asset===id || row.data.plan===id ||
     row.data.preventive===id || record?.kind==="customer"&&row.customer_id===id).slice(0,25) : [];
+  const requiredSteps = valueArray(record?.data.required_steps);
   const tabs = ["details",...(id ? ["activity"] : []),...(id && operator && entity.section==="operations" ? ["customer"] : [])];
 
   return <dialog className="record-dialog" ref={dialog} aria-labelledby="record-heading" onCancel={(event)=>{event.preventDefault();onClose();}}>
@@ -156,6 +160,9 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
       {notice ? <p className="notice" role="status">{notice}</p>:null}
       {tab==="details" ? <>
         {editable ? <form id="record-form" onSubmit={save}>
+          {requiredSteps.length ? <ServiceSteps steps={requiredSteps} checked={valueArray(data.checked_steps)}
+            readOnly={busy || record?.status === "archived"}
+            onChange={(checked) => setData((previous) => ({...previous,checked_steps:checked}))}/> : null}
           <div className="form-grid">
             <label className="field"><span>Name</span><input required value={title} maxLength={180} readOnly={!operator}
               onChange={(event)=>setTitle(event.target.value)}/></label>

@@ -9,6 +9,12 @@ Self-hostable scheduling, estimates, dispatch, and invoicing for independent ser
 - Issue invoices, export receipts and work orders, collect a Stripe payment, schedule reminders, and review open balances. Customer links cover estimates, jobs, and invoices.
 - Set recurring service intervals, generate the next visit, and use reports and CSV exports for jobs and recorded payments.
 
+## Required checklists for service visits
+
+In **Services**, enter the **Required job checklist** with one step per line. Save a new job linked to that service from a request, approved estimate, or recurring plan. The job copies the checklist in use at the time it is created.
+
+Technicians can check steps off and save their progress on the job. A job with required steps moves to **Completed** only when every step is checked. The staff work order shows the checklist and the state of each step. Changes to the service template apply to future jobs, and existing jobs keep their own copy.
+
 ## Workflow screenshots
 
 These screenshots show the app in the seeded demo with fictional records.
@@ -55,8 +61,10 @@ After the technician completes the job, the customer can pay the invoice from th
 
 The browser test submits a request, accepts an estimate, schedules and completes the job, creates an invoice, and records the signed test payment. The database suite verifies row access and concurrent booking and reconciliation behavior. Automated tests use local Auth and database services with synthetic records, a simulated Stripe Checkout, and a local delivery queue.
 
+The browser test tries to finish a linked job early, completes its checklist, and verifies the checks persist before invoicing.
+
 ## Workflow references
 
-[Housecall Pro features](https://www.housecallpro.com/features/) · [Jobber features](https://www.getjobber.com/features/) · [Topline Pro plans](https://www.toplinepro.com/pricing) · [Launch27 features](https://www.launch27.com/pricing/)
+[Housecall Pro features](https://www.housecallpro.com/features/) · [Jobber features](https://www.getjobber.com/features/) · [Topline Pro plans](https://www.toplinepro.com/pricing) · [Launch27 features](https://www.launch27.com/pricing/) · [Jobber checklists](https://help.getjobber.com/en/articles/checklists/)
 
 The shared scope covers day-to-day first-party workflows. Vendor-operated marketplaces, live OTA and accounting sync, native mobile apps, payroll, and general-purpose website builders are separate products or integrations.

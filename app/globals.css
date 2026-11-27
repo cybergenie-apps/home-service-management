@@ -147,6 +147,8 @@ small { font-size:.8rem; color:var(--muted); }
 .field>* { min-width:0; }
 .field.wide,.toggle-line.wide { grid-column:1/-1; }
 .field>span,.field-label { font-weight:730; }
+.field.choices.service-steps { margin:0 0 1rem; padding:.85rem; }
+.service-steps p { margin:.15rem 0 .5rem; }
 .field.choices { margin:0; padding:8px; border:1px solid var(--line);border-radius:9px; }
 .field.choices>legend { padding-inline:4px; }
 .option-list { display:grid; gap:6px; max-height:180px; overflow:auto; }

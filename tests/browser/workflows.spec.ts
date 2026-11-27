@@ -160,6 +160,7 @@ testWithGuest("category workflow from public form to a persisted outcome",async 
     await chooseRow(page,"request","Service request from Avery Home");
     await dialog(page).getByRole("button",{name:"Draft an estimate",exact:true}).click();
     await dialog(page).getByLabel("Status",{exact:true}).selectOption("sent");
+    await dialog(page).getByLabel("Service",{exact:true}).selectOption({label:"Seasonal tune-up"});
     await dialog(page).getByLabel("Total",{exact:true}).fill("140");
     const estimate = await save(page,"Create estimate");
     await guest.goto(await openLink(page));
@@ -175,7 +176,16 @@ testWithGuest("category workflow from public form to a persisted outcome",async 
     await page.screenshot({path:"artifacts/scheduled-job.png",animations:"disabled",fullPage:true});
     await dialog(page).getByLabel("Status",{exact:true}).selectOption("completed");
     await dialog(page).getByLabel("Work performed",{exact:true}).fill("Replaced filter and verified thermostat.");
-    await save(page,"Save changes");
+    await dialog(page).getByRole("button",{name:"Save changes",exact:true}).click();
+    await expect(dialog(page).getByRole("alert")).toHaveText("Complete every required service step before finishing this job.");
+    const checklist = dialog(page).getByRole("group",{name:"Required service steps"});
+    await checklist.getByRole("checkbox",{name:"Inspect thermostat"}).check();
+    await checklist.getByRole("checkbox",{name:"Replace filter"}).check();
+    await checklist.getByRole("checkbox",{name:"Verify system operation"}).check();
+    const completed = await save(page,"Save changes");
+    expect(completed.data.checked_steps).toEqual(["0","1","2"]);
+    await expect(checklist.getByText("3 of 3 complete")).toBeVisible();
+    await page.screenshot({path:"artifacts/completed-service-checklist.png",animations:"disabled",fullPage:true});
     await dialog(page).getByRole("button",{name:"Create invoice",exact:true}).click();
     await dialog(page).getByLabel("Status",{exact:true}).selectOption("open");
     const invoice = await save(page,"Create invoice");

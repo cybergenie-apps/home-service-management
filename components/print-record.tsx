@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { definition } from "@/lib/definition";
 import type { AppDefinition, AppRecord, Profile } from "@/lib/model";
-import { isOperator, stringValue } from "@/lib/model";
+import { isOperator, stringValue, valueArray } from "@/lib/model";
 import { displayDate, displayDetail, Failure, Glyph, lineItems, messageOf, Money, requestJson, Status } from "./ui";
 
 const app:AppDefinition = definition;
@@ -24,6 +24,8 @@ export function PrintRecord({id}:{id:string}) {
   const record = rows.find((row)=>row.id===id);
   const entity = app.entities.find(({key})=>key===record?.kind);
   const items = lineItems(record?.data.line_items);
+  const steps = record?.kind === "job" ? valueArray(record.data.required_steps) : [];
+  const checked = new Set(valueArray(record?.data.checked_steps));
   const related = rows.filter((row)=>row.parent_id===id);
   const zone = stringValue(record?.data.timezone) || "America/Los_Angeles";
   const customer = rows.find((row)=>row.id===record?.customer_id);
@@ -46,6 +48,10 @@ export function PrintRecord({id}:{id:string}) {
             <dt>{field.label}</dt><dd>{displayDetail(field,value,zone)}</dd></div>;
         })}
       </dl>
+      {steps.length ? <section>
+        <h2>Required service steps</h2>
+        <ul>{steps.map((step,index) => <li key={step}>{checked.has(String(index)) ? "Complete" : "Open"} · {step}</li>)}</ul>
+      </section> : null}
       {items.length ? <table><thead><tr><th>Description</th><th>Quantity</th><th>Unit price</th><th>Total</th></tr></thead>
         <tbody>{items.map((line,index)=><tr key={index}><td>{line.description}</td><td>{line.quantity}</td>
           <td>{Money(line.unit_cents)}</td><td>{Money(line.unit_cents*line.quantity)}</td></tr>)}</tbody></table>:null}

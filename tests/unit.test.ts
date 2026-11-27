@@ -1,3 +1,4 @@
+import { checkedSteps, checklistTitles } from "../lib/service-checklist";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { definition } from "../lib/definition";
@@ -63,4 +64,11 @@ test("phone numbers normalize country codes for transactional consent", () => {
   assert.equal(e164("(415) 555-0101"),"+14155550101");
   assert.equal(e164("+44 20 7946 0018"),"+442079460018");
   assert.equal(e164("not a phone"),"");
+});
+
+test("required checklist steps remain distinct and only accept saved indexes", () => {
+  assert.deepEqual(checklistTitles(" Filter \r\n\r\n Test system "),["Filter","Test system"]);
+  assert.throws(() => checklistTitles("Filter\nfilter"),/different title/);
+  assert.deepEqual(checkedSteps(["1","0","1"],2),["1","0"]);
+  assert.throws(() => checkedSteps(["2"],2),/steps saved on this job/);
 });

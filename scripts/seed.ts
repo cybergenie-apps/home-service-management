@@ -78,7 +78,8 @@ if (definition.slug === "venue-booking") {
 if (definition.slug === "home-service-ops") {
   const technician = await add("technician","technician","Riley Chen","active",{location:site.id,assignee:owner,capacity:1,specialty:"HVAC"});
   const service = await add("offer","service","Seasonal tune-up","active",{location:site.id,description:"Routine HVAC service and inspection.",
-    amount:"119",duration:60,public:true});
+    amount:"119",duration:60,public:true,
+    required_steps_template:"Inspect thermostat\nReplace filter\nVerify system operation"});
   await add("item","price_item","Standard service visit","active",{code:"VISIT",amount:"119",type:"Service"});
   await add("primary","job","Filter and thermostat service","scheduled",{...base,service:service.id,technicians:[technician.id],assignee:owner,
     starts_at:when(2),ends_at:when(2,18),amount:"119",checklist:"Inspect thermostat\nReplace filter",address:"100 Demo Avenue"});

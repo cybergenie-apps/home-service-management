@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { definition as appDefinition } from "./definition";
 import { admin, first, must, type AdminClient } from "./database";
+import { checkedSteps, checklistTitles } from "./service-checklist";
 import type { AppDefinition, AppRecord, Entity, FieldValue, Profile, RecordData, RecordDraft } from "./model";
 import { allowedStates, canView, closedStates, isOperator, numberValue, stringValue, valueArray } from "./model";
 import { AppError, assertZone, fieldToDraft, normalizeDraft, parse, totalAmount, uuid } from "./validation";
@@ -152,6 +153,22 @@ export async function prepareRecord(
   const data = normalizeDraft(entity,input,zone,previous);
   if (entity.key === "coupon" && data.code) data.code = stringValue(data.code).trim().toUpperCase();
   const references = await referenceRecords(db,entity,data);
+  if (entity.key === "service") {
+    data.required_steps_template = checklistTitles(stringValue(data.required_steps_template)).join("\n") || null;
+  }
+  if (entity.key === "job") {
+    const service = references.get(stringValue(data.service));
+    const required = previous ? valueArray(previous.data.required_steps)
+      : checklistTitles(stringValue(service?.data.required_steps_template));
+    const current = valueArray(previous?.data.checked_steps);
+    const checked = previous && draft.data?.checked_steps !== undefined
+      ? checkedSteps(draft.data.checked_steps, required.length) : current;
+    if (status === "completed" && checked.length < required.length) {
+      throw new AppError("Complete every required service step before finishing this job.",409,"CHECKLIST");
+    }
+    data.required_steps = required;
+    data.checked_steps = checked;
+  }
   const previousRefIds = new Set(Object.values(previous?.data ?? {}).flatMap((value) =>
     typeof value === "string" ? [value] : valueArray(value)));
   for (const link of references.values()) {
