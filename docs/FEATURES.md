@@ -49,6 +49,12 @@ After the technician completes the job, the customer can pay the invoice from th
 
 ![Paid home service invoice in the customer portal after a simulated checkout](screenshots/paid-invoice.png)
 
+### Complete the service checklist
+
+The required steps are recorded on the job and included in its staff work order.
+
+![Completed home service job with three checked service steps](screenshots/completed-service-checklist.png)
+
 ## Shared features
 
 - Private staff workspace, date and location controls, scoped access, responsive forms, and a printable view where an operational document is useful.
