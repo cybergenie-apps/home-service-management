@@ -77,7 +77,7 @@ if (definition.slug === "studio-booking") {
   const failedId = "evt_failed_" + passId;
   must(await db.from("app_records").insert([{id:passId,kind:"pass",title:"Synthetic membership cycle",status:"active",
     customer_id:fixture.ids.member,data:{credits:5}},
-    {id:bookingId,kind:"enrollment",title:"Synthetic previous-cycle visit",status:"checked_in",customer_id:fixture.ids.member}]));
+    {id:bookingId,kind:"enrollment",title:"Synthetic previous-cycle visit",status:"checked_in",customer_id:fixture.ids.member,data:{}}]));
   const charge = first(must(await db.from("app_payments").insert({record_id:passId,purpose:"membership",amount:5000,
     currency:"usd",status:"paid",period:"month",provider_subscription:"sub_cycle_fixture"}).select("*").single()) as Charge|null);
   try {

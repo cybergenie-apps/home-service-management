@@ -14,6 +14,14 @@ const zone = "America/Los_Angeles";
 const dialog = (page:Page) => page.getByRole("dialog");
 const uniqueEmail = (prefix:string) => prefix+"-"+randomUUID().slice(0,8)+"@example.test";
 
+const testWithGuest = test.extend<{guest:Page}>({
+  guest: async ({browser,baseURL},runWithGuest) => {
+    const page = await browser.newPage({baseURL});
+    try { await runWithGuest(page); }
+    finally { await page.close(); }
+  },
+});
+
 async function signIn(page:Page,email=fixture.ownerEmail) {
   await page.goto("/sign-in");
   await page.getByLabel("Email",{exact:true}).fill(email);
@@ -104,8 +112,7 @@ test("basic CSV preview, repeatable imports, and export through operator API",as
   expect(await result.text()).toContain("Import QA Contact");
 });
 
-test("category workflow from public form to a persisted outcome",async ({page,context}) => {
-  const guest = await context.newPage();
+testWithGuest("category workflow from public form to a persisted outcome",async ({page,guest}) => {
   const email = uniqueEmail("public");
   const slug:string = definition.slug;
   if (slug === "venue-booking") {
