@@ -1,0 +1,49 @@
+{
+  "name": "home-service-ops",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Elastic-2.0",
+  "type": "module",
+  "engines": {
+    "node": "24.x"
+  },
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint app components lib tests --max-warnings 0",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test tests/unit.test.ts",
+    "test:db": "tsx tests/database.test.ts",
+    "test:e2e": "playwright test",
+    "check": "npm run lint && npm run typecheck && npm test && npm run build",
+    "db:start": "supabase start",
+    "db:reset": "supabase db reset",
+    "demo:seed": "tsx scripts/seed.ts",
+    "owner:invite": "tsx scripts/invite-owner.ts"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "5.2.8",
+    "@fontsource-variable/manrope": "5.2.8",
+    "@supabase/ssr": "0.12.7",
+    "@supabase/supabase-js": "2.119.2",
+    "lucide-react": "^0.577.0",
+    "next": "16.4.6",
+    "react": "19.2.7",
+    "react-dom": "19.2.7",
+    "server-only": "0.0.1",
+    "stripe": "23.2.0",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "eslint": "^9.39.0",
+    "eslint-config-next": "16.4.6",
+    "supabase": "3.4.0",
+    "tsx": "^4.21.0",
+    "typescript": "~5.9.3"
+  }
+}

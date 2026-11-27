@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    env:
+      SUPABASE_INTERNAL_IMAGE_REGISTRY: ghcr.io
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - name: Start local Supabase and seed demo
+        run: node scripts/local.mjs --ci
+      - run: npm run test:db
+      - name: Verify browser journeys in hosted runner Chrome
+        run: npm run test:e2e
+        env:
+          PLAYWRIGHT_CHROME: "1"
+      - name: Store browser and screenshot evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: verification
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            artifacts/
+            test-results/
+            playwright-report/

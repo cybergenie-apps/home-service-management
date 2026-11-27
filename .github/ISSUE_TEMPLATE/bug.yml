@@ -1,0 +1,18 @@
+name: Bug report
+description: Report a broken or confusing workflow
+labels: [bug]
+body:
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Include the app version, user role, and steps with synthetic example data.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Expected and actual behavior
+      description: Include redacted errors or screenshots. Keep credentials and customer data out of the issue.
+    validations:
+      required: true

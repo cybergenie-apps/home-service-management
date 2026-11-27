@@ -1,0 +1,69 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { loadEnvFile } from "node:process";
+import { createClient } from "@supabase/supabase-js";
+import { admin, first, integrationsMode, must, publicConfig } from "../lib/database";
+import type { AppRecord, Charge } from "../lib/model";
+
+loadEnvFile(".env.local");
+assert.equal(integrationsMode(),"demo","Tests require a loopback database with synthetic data.");
+const fixture = JSON.parse(readFileSync("artifacts/demo.json","utf8")) as {
+  ids:Record<string,string>;ownerEmail:string;guestEmail:string;scopedEmail:string;password:string;
+  unusedAt:string;unusedEnd:string;
+};
+const db = admin();
+const url = publicConfig();
+const newClient = () => createClient(url.url,url.key,{auth:{persistSession:false,autoRefreshToken:false}});
+const guest = newClient();
+const staff = newClient();
+const anon = newClient();
+const auth = await guest.auth.signInWithPassword({email:fixture.guestEmail,password:fixture.password});
+assert.equal(auth.error,null,"A synthetic customer can use Supabase Auth.");
+assert.equal((await staff.auth.signInWithPassword({email:fixture.scopedEmail,password:fixture.password})).error,null);
+assert.deepEqual(must(await guest.from("app_records").select("id")),[],"Customers use the filtered API, not raw sensitive records.");
+assert.deepEqual(must(await staff.from("app_records").select("id").eq("id",fixture.ids.otherRecord)),[]);
+assert.ok((await anon.from("app_records").select("id")).error,"Anonymous callers cannot read application records.");
+const unauthorized = await guest.rpc("app_save_record",{p_actor:null,p_row:{id:randomUUID(),kind:"job",title:"Guest write",status:"new"}});
+assert.ok(unauthorized.error,"Authenticated customers cannot directly invoke privileged mutation.");
+console.log("✓ Migrations, authentication, row access, and restricted RPCs");
+
+const resource = first(must(await db.from("app_records").insert({kind:"resource",title:"Synthetic race room",
+  status:"active",data:{capacity:1}}).select("*").single()) as AppRecord|null);
+const idA = randomUUID();
+const idB = randomUUID();
+const body = (id:string,title:string,hold?:string) => ({
+  p_actor:null,p_row:{id,kind:"test_booking",title,status:"pending",version:0,starts_at:fixture.unusedAt,
+    ends_at:fixture.unusedEnd,hold_until:hold ?? null,amount_cents:7500},p_resources:[resource.id],p_quantity:1,
+});
+const hold = new Date(Date.now()+1800000).toISOString();
+const results = await Promise.all([
+  db.rpc("app_save_record",body(idA,"Concurrent visitor A",hold)),
+  db.rpc("app_save_record",body(idB,"Concurrent visitor B",hold)),
+]);
+try {
+  assert.equal(results.filter(({error})=>error===null).length,1);
+  assert.match(results.find(({error})=>error)?.error?.message ?? "",/CAPACITY:/);
+  const winner = first(results.find(({error})=>!error)!.data as AppRecord|AppRecord[]);
+  const charge = first(must(await db.rpc("app_begin_payment",{p_record:winner.id,p_version:winner.version,
+    p_purpose:"booking",p_amount:7500,p_period:null,p_target:"confirmed"})) as Charge|Charge[]);
+  const past = new Date(Date.now()-60000).toISOString();
+  must(await db.from("app_records").update({hold_until:past}).eq("id",winner.id));
+  must(await db.from("app_allocations").update({expires_at:past}).eq("record_id",winner.id));
+  const nextId = winner.id===idA ? idB:idA;
+  const next = first(must(await db.rpc("app_save_record",body(nextId,"New visitor",hold))) as AppRecord|AppRecord[]);
+  const event = {p_event_id:"evt_database_"+charge.id,p_payment:charge.id,p_category:"paid",
+    p_amount:7500,p_currency:"usd",p_checkout:"checkout_fixture",p_intent:"intent_fixture",p_subscription:null};
+  assert.equal(must(await db.rpc("app_apply_payment",event)),"needs_review");
+  assert.equal(must(await db.rpc("app_apply_payment",event)),"duplicate");
+  const confirmed = first(must(await db.from("app_records").select("*").eq("id",winner.id).single()) as AppRecord|null);
+  assert.equal(confirmed.status,"pending");
+  assert.equal(confirmed.data.payment_status,"needs_review");
+  assert.equal(next.status,"pending");
+  must(await db.from("app_provider_events").delete().eq("id",event.p_event_id));
+  must(await db.from("app_payments").delete().eq("id",charge.id));
+} finally {
+  must(await db.from("app_records").delete().in("id",[idA,idB]));
+  must(await db.from("app_records").delete().eq("id",resource.id));
+}
+console.log("✓ Concurrent capacity, expired-hold reconciliation, and idempotent payment events");

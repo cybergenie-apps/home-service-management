@@ -1,0 +1,66 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { definition } from "../lib/definition";
+import type { AppDefinition, Entity } from "../lib/model";
+import { allowedPayments } from "../lib/payment-rules";
+import { csvCell, readCsv } from "../lib/csv";
+import { e164, localInput, moneyCents, normalizeDraft, toInstant, totalAmount } from "../lib/validation";
+
+const app:AppDefinition = definition;
+test("vertical forms and transitions only reference supported business records", () => {
+  const kinds = new Set(app.entities.map(({key})=>key));
+  assert.equal(kinds.size,app.entities.length);
+  for (const entity of app.entities) {
+    for (const field of entity.fields) if(field.target) assert.ok(kinds.has(field.target),entity.key+"."+field.key);
+    for (const next of Object.values(entity.flow ?? {})) {
+      assert.ok(next.every((state)=>entity.states.includes(state)),entity.key);
+    }
+    if(entity.reserve?.occurrence) assert.ok(entity.fields.some(({key})=>key===entity.reserve?.occurrence),entity.key);
+    for(const link of entity.conversion ?? []) assert.ok(kinds.has(link.target),entity.key);
+  }
+  for (const mode of app.intake) {
+    const entity = app.entities.find(({key})=>key===mode.kind)!;
+    assert.ok(entity?.states.includes(mode.status),mode.key);
+    assert.ok(mode.fields.every((key)=>entity.fields.some((field)=>field.key===key)),mode.key);
+    if (mode.catalog) assert.ok(kinds.has(mode.catalog));
+  }
+});
+test("locations normalize daylight-saving gaps and overlaps", () => {
+  assert.equal(toInstant("2026-03-08T01:30","America/Los_Angeles"),"2026-03-08T09:30:00.000Z");
+  assert.throws(()=>toInstant("2026-03-08T02:30","America/Los_Angeles"),/does not occur/);
+  assert.throws(()=>toInstant("2026-02-31T12:00","America/Los_Angeles"),/calendar date/);
+  assert.equal(toInstant("2026-11-01T01:30","America/Los_Angeles"),"2026-11-01T08:30:00.000Z");
+  assert.equal(localInput("2026-11-01T09:30:00Z","America/Los_Angeles"),"2026-11-01T01:30");
+});
+test("totals use integer cents and enforce bounds", () => {
+  assert.equal(moneyCents("10.03"),1003);
+  assert.throws(()=>moneyCents("1.001"),/two decimals/);
+  assert.equal(totalAmount({discount:500,tax_percent:10,fees:250,line_items:[
+    {description:"Work",quantity:3,unit_cents:2050},
+  ]}),6465);
+});
+test("form normalization rejects empty required fields and preserves server-derived fields", () => {
+  const entity:Entity = {key:"sample",label:"Sample",plural:"Samples",description:"Demo",icon:"inbox",section:"operations",
+    fields:[{key:"guest",label:"Guest",type:"text",required:true}],states:["new"]};
+  assert.throws(()=>normalizeDraft(entity,{title:"Sample",kind:"sample",data:{guest:""}},"UTC"),/required/);
+  const previous = {data:{guest:"Avery",paid_cents:340}};
+  assert.deepEqual(normalizeDraft(entity,{title:"Sample",kind:"sample",data:{paid_cents:0}},"UTC",previous),
+    {guest:"Avery",paid_cents:340,timezone:"UTC"});
+});
+test("CSV round trips quoted values safely and blocks spreadsheet formula execution", () => {
+  assert.deepEqual(readCsv('title,note\r\n"Avery, Casey","Line 1\nLine ""2"""'),[{title:"Avery, Casey",note:'Line 1\nLine "2"'}]);
+  assert.throws(()=>readCsv("title,title\nA,B"),/unique/);
+  assert.equal(csvCell("=SUM(A1:A2)"),'"\'=SUM(A1:A2)"');
+});
+test("deposit and balance rules use posted payments and exclude expired holds", () => {
+  const entity:Pick<Entity,"payments"> = {payments:[{purpose:"deposit",label:"Deposit",states:["accepted"],amount:"deposit"},
+    {purpose:"balance",label:"Balance",states:["accepted"],amount:"balance"}]};
+  const row = {status:"accepted",amount_cents:1500,hold_until:null,data:{deposit:300,paid_cents:300}};
+  assert.deepEqual(allowedPayments(entity,row).map(({amount})=>amount),[1200]);
+  assert.equal(allowedPayments(entity,{...row,hold_until:"2000-01-01T00:00:00Z"}).length,0);
+});
+test("phone numbers normalize country codes for transactional consent", () => {
+  assert.equal(e164("(415) 555-0101"),"+14155550101");
+  assert.equal(e164("+44 20 7946 0018"),"+442079460018");
+  assert.equal(e164("not a phone"),"");
+});

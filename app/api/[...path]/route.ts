@@ -1,0 +1,201 @@
+import { timingSafeEqual } from "node:crypto";
+import { z } from "zod";
+import { admin, appOrigin, integrationsMode, must } from "@/lib/database";
+import { actor, appResponse, authClient, jsonBody, route, sameOrigin } from "@/lib/http";
+import { portalAction, portalRecord, portalView, publicCatalog, submitIntake } from "@/lib/intake";
+import { handleLinq, processMessages, queueMaintenanceAlert, queueMessage, queueUpdate } from "@/lib/messages";
+import { paymentPurposes, type Profile } from "@/lib/model";
+import { exportRecords, fileDownload, importRecords, inviteTeam, processScheduledRecords, publishUpdates,
+  recordDetails, shareRecord, teamDirectory, uploadFile } from "@/lib/operations";
+import { beginCheckout, completeDemoPayment, handleStripeWebhook, manageSubscription, refundPayment } from "@/lib/payments";
+import { assertOperator, defaultZone, listWorkspace, recordById, saveRecord, visibleRecord } from "@/lib/records";
+import { AppError, draftSchema, intakeSchema, parse, uuid } from "@/lib/validation";
+
+export const dynamic = "force-dynamic";
+export const maxDuration = 60;
+
+type Context = {params:Promise<{path:string[]}>};
+const token = z.string().min(32).max(128);
+const checkoutSchema = z.object({id:uuid.optional(),token:token.optional(),purpose:z.enum(paymentPurposes)});
+const completeSchema = z.object({id:uuid.optional(),token:token.optional(),payment:uuid});
+const readToken = (url:URL) => parse(token,url.searchParams.get("token"));
+
+async function handleGet(request:Request, path:string[]) {
+  const action = path.join("/");
+  const url = new URL(request.url);
+  switch (action) {
+    case "health":
+      must(await admin().from("app_records").select("id").limit(1));
+      return appResponse({ok:true});
+    case "workspace": {
+      const profile = await actor();
+      const [records,team] = await Promise.all([listWorkspace(profile),teamDirectory(profile)]);
+      return appResponse({profile,records,team,zone:defaultZone,mode:integrationsMode()});
+    }
+    case "public":
+      return appResponse(await publicCatalog());
+    case "portal": {
+      const db = admin();
+      return appResponse(await portalView(db,await portalRecord(db,readToken(url))));
+    }
+    case "record":
+      return appResponse(await recordDetails(await actor(),parse(uuid,url.searchParams.get("id"))));
+    case "export": {
+      const kind = parse(z.string().min(2).max(40),url.searchParams.get("kind"));
+      const csv = await exportRecords(kind,await actor());
+      return new Response(csv,{headers:{"Content-Type":"text/csv; charset=utf-8",
+        "Content-Disposition":'attachment; filename="'+kind+'.csv"',"Cache-Control":"no-store"}});
+    }
+    case "file":
+      return Response.redirect(await fileDownload(await actor(),parse(uuid,url.searchParams.get("id"))),303);
+    case "cron": {
+      const secret = process.env.CRON_SECRET;
+      const received = request.headers.get("authorization") ?? "";
+      if (!secret || secret.length < 24 || !secureEqual(received,"Bearer "+secret)) {
+        throw new AppError("Missing cron authorization.",401);
+      }
+      const records = await processScheduledRecords();
+      return appResponse({...records,...await processMessages()});
+    }
+    default: return appResponse({error:"This route is not available."},404);
+  }
+}
+
+function secureEqual(a:string,b:string) {
+  const first = Buffer.from(a);
+  const second = Buffer.from(b);
+  return first.length === second.length && timingSafeEqual(first,second);
+}
+
+async function doAuth(input:unknown) {
+  const next = parse(z.object({
+    command:z.enum(["password","email","google","logout"]),
+    email:z.email().optional(),password:z.string().max(200).optional(),
+  }),input);
+  const supabase = await authClient();
+  if (next.command === "logout") {
+    await supabase.auth.signOut({scope:"local"});
+    return appResponse({status:"signed_out"});
+  }
+  if (next.command === "password") {
+    if (!next.email || !next.password) throw new AppError("Enter your email and password.");
+    const result = await supabase.auth.signInWithPassword({email:next.email,password:next.password});
+    if (result.error) throw new AppError("Check your email and password.",401);
+    return appResponse({status:"signed_in"});
+  }
+  if (next.command === "email") {
+    if (!next.email) throw new AppError("Enter your email.");
+    await supabase.auth.signInWithOtp({email:next.email,options:{
+      shouldCreateUser:false,emailRedirectTo:appOrigin()+"/auth/callback",
+    }});
+    return appResponse({status:"email_requested"});
+  }
+  if (process.env.GOOGLE_SIGN_IN_ENABLED !== "true") throw new AppError("Google sign-in is not configured.",503);
+  const result = await supabase.auth.signInWithOAuth({provider:"google",options:{
+    redirectTo:appOrigin()+"/auth/callback",skipBrowserRedirect:true,
+  }});
+  if (result.error || !result.data.url) throw new AppError("Google sign-in could not start.",502);
+  return appResponse({url:result.data.url});
+}
+
+async function permitCheckout(input:{id?:string;token?:string}):Promise<Profile|undefined> {
+  return input.token ? undefined : actor();
+}
+
+async function handlePost(request:Request, path:string[]) {
+  const action = path.join("/");
+  if (action === "webhooks/stripe") {
+    const payload = await request.text();
+    if (payload.length > 128000) throw new AppError("Request too large.",413);
+    return appResponse({status:await handleStripeWebhook(payload,request.headers.get("stripe-signature") ?? "")});
+  }
+  if (action === "webhooks/linq") return appResponse(await handleLinq(request));
+  sameOrigin(request);
+  if (action === "file") {
+    const form = await request.formData();
+    const file = form.get("file");
+    if (!(file instanceof File)) throw new AppError("Choose a file.");
+    const id = parse(uuid.optional(),form.get("id") ?? undefined);
+    const permit = parse(token.optional(),form.get("token") ?? undefined);
+    return appResponse(await uploadFile(file,id,permit ? undefined : await actor(),permit),201);
+  }
+  const input = await jsonBody(request);
+  if (action === "auth") return doAuth(input);
+  if (action === "intake") {
+    const data = parse(intakeSchema,input);
+    const saved = await submitIntake(data);
+    const row = await recordById(admin(),saved.id);
+    const notices = await Promise.allSettled([queueUpdate(row,"public-intake"),queueMaintenanceAlert(row)]);
+    if (notices.some((result)=>result.status==="rejected")) console.warn("Could not queue a public intake notification");
+    return appResponse(saved,201);
+  }
+  if (action === "portal") {
+    const body = parse(z.object({token,command:z.enum(["accept","cancel","waiver","message"]),
+      text:z.string().trim().max(1500).default("")}),input);
+    if (["accept","waiver"].includes(body.command) && (body.text.length < 2 || body.text.length > 120)) {
+      throw new AppError("Enter your full name to sign.");
+    }
+    return appResponse(await portalAction(body.token,body.command,body.text));
+  }
+  if (action === "payments/start") {
+    const body = parse(checkoutSchema,input);
+    return appResponse(await beginCheckout(body,await permitCheckout(body)));
+  }
+  if (action === "payments/demo") {
+    const body = parse(completeSchema,input);
+    return appResponse(await completeDemoPayment(body,await permitCheckout(body)));
+  }
+  if (action === "payments/subscription") {
+    const body = parse(z.object({id:uuid.optional(),token:token.optional(),
+      command:z.enum(["portal","pause","resume","cancel"])}),input);
+    return appResponse(await manageSubscription(body,await permitCheckout(body)));
+  }
+  const profile = await actor();
+  switch (action) {
+    case "record": {
+      const body = parse(draftSchema,input);
+      const previous = body.id ? await recordById(admin(),body.id) : undefined;
+      const row = await saveRecord(body,profile);
+      await publishUpdates(row,previous);
+      return appResponse(visibleRecord(profile,row),body.id ? 200 : 201);
+    }
+    case "share": {
+      const body = parse(z.object({id:uuid}),input);
+      return appResponse(await shareRecord(profile,body.id));
+    }
+    case "message": {
+      const body = parse(z.object({id:uuid,channel:z.enum(["sms","email"]),subject:z.string().trim().min(1).max(150),
+        body:z.string().trim().min(1).max(3200),link:z.boolean().default(true),due:z.iso.datetime({offset:true}).optional()}),input);
+      const row = await recordById(admin(),body.id);
+      return appResponse(await queueMessage(row,body,profile),201);
+    }
+    case "team": {
+      const body = parse(z.object({name:z.string().trim().min(1).max(120),email:z.email(),
+        role:z.enum(["manager","staff","vendor","customer"]),location:uuid.optional(),customer:uuid.optional()}),input);
+      return appResponse(await inviteTeam(profile,body),201);
+    }
+    case "import": {
+      const body = parse(z.object({kind:z.string(),csv:z.string().max(60000),preview:z.boolean()}),input);
+      return appResponse(await importRecords(body.kind,body.csv,body.preview,profile));
+    }
+    case "payments/refund": {
+      const body = parse(z.object({id:uuid,payment:uuid,amount:z.number().int().positive().optional()}),input);
+      return appResponse(await refundPayment(await recordById(admin(),body.id),body.payment,body.amount,profile));
+    }
+    case "outbox/run": {
+      assertOperator(profile);
+      if (integrationsMode() !== "demo") throw new AppError("Scheduled processing is configured on the host.",403);
+      return appResponse({...await processScheduledRecords(),...await processMessages()});
+    }
+    default: return appResponse({error:"This route is not available."},404);
+  }
+}
+
+export async function GET(request:Request,context:Context) {
+  const {path} = await context.params;
+  return route((req) => handleGet(req,path))(request);
+}
+export async function POST(request:Request,context:Context) {
+  const {path} = await context.params;
+  return route((req) => handlePost(req,path))(request);
+}

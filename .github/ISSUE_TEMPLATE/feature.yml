@@ -1,0 +1,17 @@
+name: Feature request
+description: Describe a business workflow the app could support
+labels: [enhancement]
+body:
+  - type: textarea
+    id: workflow
+    attributes:
+      label: Business problem and current workflow
+      description: Who does the work, and what do they do today?
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Desired outcome and examples
+    validations:
+      required: true
