@@ -73,8 +73,8 @@ test("required checklist steps remain distinct and only accept saved indexes", (
   assert.throws(() => checkedSteps(["2"],2),/steps saved on this job/);
 });
 
-test("dispatch groups jobs by technician and customer history counts net paid amounts", async () => {
-  const {dispatchJobs,byTechnician,customerHistory} = await import("../lib/dispatch");
+test("dispatch groups jobs by technician", async () => {
+  const {dispatchJobs,byTechnician} = await import("../lib/dispatch");
   const examples:Partial<import("../lib/model").AppRecord>[] = [
     {id:"new",kind:"job",status:"scheduled",customer_id:"c",starts_at:"2026-12-02T01:00:00Z",data:{technicians:["t"]}},
     {id:"older",kind:"job",status:"completed",customer_id:"c",created_at:"2026-11-19T01:00:00Z",data:{}},
@@ -86,6 +86,4 @@ test("dispatch groups jobs by technician and customer history counts net paid am
     created_at:"2026-11-27T08:00:00Z",updated_at:"2026-11-27T08:00:00Z",...row,
   })) as import("../lib/model").AppRecord[];
   assert.deepEqual(byTechnician(dispatchJobs(records,"2026-12-01","America/Los_Angeles"),"t").map(row=>row.id),["new"]);
-  assert.equal(customerHistory(records,records[0]).visits,1);
-  assert.equal(customerHistory(records,records[0]).collected,4000);
 });

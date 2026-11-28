@@ -4,14 +4,14 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { ProjectSummary } from "./project-summary";
 import { CustomFields } from "./custom-fields";
-import { customFields,customStatus,readCustomValues } from "@/lib/custom-fields";
+import { customFields,customStatus,orderedStatuses,readCustomValues } from "@/lib/custom-fields";
 import { ServiceSteps } from "./service-steps";
 import type { AppRecord, Charge, Conversion, Entity, EventRow, FileRow, MessageRow, PaymentPurpose, PortalView, Profile, RecordDraft } from "@/lib/model";
 import { allowedStates, isOperator, labelFor, numberValue, stringValue, valueArray } from "@/lib/model";
 import { allowedPayments } from "@/lib/payment-rules";
 import { HomeCredit } from "./home-credit";
 import { OfflineReceipts } from "./offline-receipts";
-import { JobCustomerHistory } from "./dispatch-board";
+import { JobCustomerHistory } from "./job-customer-history";
 import { FieldWork } from "./field-work";
 import { centsInput, fieldToDraft } from "@/lib/validation";
 import {
@@ -160,7 +160,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
   return <dialog className="record-dialog" ref={dialog} aria-labelledby="record-heading" onCancel={(event)=>{event.preventDefault();onClose();}}>
     <div className="drawer-header">
       <div><p className="eyebrow">{entity.label}{record?.data.document_number ? " · "+String(record.data.document_number):""}</p><h2 id="record-heading">{record?.title ?? "New "+entity.label.toLowerCase()}</h2></div>
-      {record ? <Status value={record.status} label={statusLabels.get(record.status)}/>:null}
+      {record ? <Status value={record.status} label={statusLabels.get(record.status)?.label} tone={statusLabels.get(record.status)?.tone}/>:null}
       <button className="button icon subtle" type="button" aria-label="Close record" onClick={onClose}><Glyph name="close"/></button>
     </div>
     <div className="drawer-tabs tab-list">
@@ -179,7 +179,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
             <label className="field"><span>Name</span><input required value={title} maxLength={180} readOnly={!operator}
               onChange={(event)=>setTitle(event.target.value)}/></label>
             <label className="field"><span>Status</span><select aria-label="Status" value={status} onChange={(event)=>setStatus(event.target.value)}>
-              {choices.map((item)=><option value={item} key={item}>{statusLabels.get(item)||labelFor(item)}</option>)}</select></label>
+              {orderedStatuses(choices,statusLabels).map((item)=><option value={item} key={item}>{statusLabels.get(item)?.label||labelFor(item)}</option>)}</select></label>
             {entity.fields.filter((field)=>operator || (profile.role==="technician" ? ["completion","notes"] : ["starts_at","ends_at","resolution"]).includes(field.key)).map((field)=><FieldInput key={field.key}
               field={field} timezone={timeZone} value={data[field.key]} records={records} people={people}
               change={(value)=>setData((before)=>({...before,[field.key]:value}))}/>)}
@@ -216,8 +216,8 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
           <div className="actions panel-gap">{entity.conversion.filter((item)=>item.when.includes(record.status))
             .map((item)=><button className="button subtle" type="button" key={item.label} onClick={()=>onConvert(record,item)}>
               {item.label}<Glyph name="right" size={16}/></button>)}</div>:null}
-        {record?.kind==="job" && editable ? <FieldWork job={record} records={records} people={people} profile={profile} zone={timeZone} reload={reload}/>:null}
-        {operator && record?.kind==="job" && record.customer_id ? <JobCustomerHistory record={record} records={records} zone={timeZone} onOpen={onOpen}/>:null}
+        {record?.kind==="job" && editable ? <FieldWork job={record} people={people} profile={profile} zone={timeZone} reload={reload}/>:null}
+        {editable && record?.kind==="job" ? <JobCustomerHistory record={record} field={!operator} zone={timeZone} onOpen={onOpen}/>:null}
         {related.length > 0 ? <section className="panel-gap"><h3>Linked work</h3><div className="feed-list linked">
           {related.map((row)=><button className="feed-item" key={row.id} onClick={()=>onOpen(row)}>
             <span><strong>{row.title}</strong><small>{labelFor(row.kind)}</small></span><Status value={row.status}/></button>)}

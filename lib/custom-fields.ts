@@ -32,7 +32,15 @@ export function updateCustomValues(fields:AppRecord[],previous:unknown,input:unk
   }
   return existing;
 }
+export type StatusTone="neutral"|"calm"|"warm"|"alert";
+type Presentation={label:string;tone?:StatusTone;position:number};
+const statusTones:Record<string,StatusTone>={Neutral:"neutral",Green:"calm",Amber:"warm",Red:"alert"};
 export function customStatus(records:AppRecord[],kind:string) {
-  return new Map(records.filter(row=>row.kind==="status_label"&&row.status==="active"&&row.data.target===kind)
-    .map(row=>[stringValue(row.data.stage),row.title]));
+  return new Map<string,Presentation>(records.filter(row=>row.kind==="status_label"&&row.status==="active"&&row.data.target===kind)
+    .map(row=>[stringValue(row.data.stage),{label:row.title,tone:statusTones[stringValue(row.data.badge_color)],
+      position:typeof row.data.display_order==="number"&&row.data.display_order>0?row.data.display_order:Infinity}]));
+}
+
+export function orderedStatuses(states:readonly string[],presentation:Map<string,Presentation>) {
+  return states.toSorted((a,b)=>(presentation.get(a)?.position??Infinity)-(presentation.get(b)?.position??Infinity));
 }

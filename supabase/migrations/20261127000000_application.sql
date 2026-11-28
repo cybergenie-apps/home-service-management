@@ -169,6 +169,8 @@ create table public.app_messages (
   last_error text,
   document_cc text,
   document_snapshot jsonb check (document_snapshot is null or jsonb_typeof(document_snapshot)='array'),
+  document_token_hash text unique,
+  document_expires_at timestamptz,
   dedup_key text unique,
   attempts integer not null default 0,
   created_at timestamptz not null default now()
@@ -229,8 +231,31 @@ declare
   hold timestamptz := (p_row->>'hold_until')::timestamptz;
   cap integer;
   pass_cycle integer;
+  task_job public.app_records;
 begin
+  if p_row->>'kind'='job_task' then
+    select * into task_job from public.app_records where id=(p_row->>'parent_id')::uuid and kind='job' for update;
+    if task_job.id is null then raise exception 'SCHEDULE: Choose a job for this task.'; end if;
+    if exists(select 1 from public.app_profiles where id=p_actor and role='technician'
+      and (not active or task_job.assignee_id is distinct from p_actor or task_job.status not in ('scheduled','in_progress'))) then
+      raise exception 'ACCESS: Use an active assigned job.';
+    end if;
+    if task_job.status in ('completed','cancelled','archived') and p_row->'data'->>'required_step'='true'
+      and p_row->>'status' not in ('done','archived') then
+      raise exception 'CHECKLIST: This job cannot accept unfinished required tasks.';
+    end if;
+  end if;
   select * into previous from public.app_records where id = rid for update;
+  if p_event->>'origin'='job_task_create' and previous.kind='job_task' and previous.parent_id=task_job.id
+    and previous.assignee_id=p_actor and previous.title=p_row->>'title'
+    and previous.data->>'required_step'='false' then
+    return previous;
+  end if;
+  if p_row->>'kind'='job' and p_row->>'status'='completed' and exists(
+    select 1 from public.app_records where kind='job_task' and parent_id=rid
+      and data->>'required_step'='true' and status not in ('done','archived')) then
+    raise exception 'CHECKLIST: Complete the required job tasks before finishing.';
+  end if;
   if previous.id is not null then
     if previous.kind <> p_row->>'kind' or previous.version <> coalesce((p_row->>'version')::integer,0) then
       raise exception 'STALE: This record changed. Refresh it before saving.';
@@ -703,9 +728,11 @@ revoke all on function public.app_operator_search(uuid,text,text[]) from public,
 grant execute on function public.app_operator_search(uuid,text,text[]) to service_role;
 
 create table public.app_job_time (
-  id uuid primary key, job_id uuid not null references public.app_records(id),
+  id uuid primary key, job_id uuid references public.app_records(id),
+  location_id uuid references public.app_records(id),
   person_id uuid not null references public.app_profiles(id),
   started_at timestamptz not null, ended_at timestamptz, note text,
+  version integer not null default 1,
   check(ended_at is null or ended_at>started_at)
 );
 create unique index app_job_time_running on public.app_job_time(person_id) where ended_at is null;
@@ -731,7 +758,7 @@ begin
     select * into result from public.app_job_time where id=p_request and job_id=p_job and person_id=p_actor for update;
     if result.id is null then raise exception 'SCHEDULE: You have no running timer on this job.'; end if;
     if result.ended_at is not null then return result; end if;
-    update public.app_job_time set ended_at=greatest(clock_timestamp(),started_at+interval '1 second')
+    update public.app_job_time set ended_at=greatest(clock_timestamp(),started_at+interval '1 second'),version=version+1
       where id=result.id returning * into result;
     return result;
   end if;
@@ -741,7 +768,11 @@ begin
     return result;
   end if;
   if p_action='start' and p_actor=p_person and job.status in ('scheduled','in_progress') then
-    insert into public.app_job_time(id,job_id,person_id,started_at) values(p_request,p_job,p_actor,clock_timestamp()) returning * into result;
+    if exists(select 1 from public.app_job_time where person_id=p_person and
+      (ended_at is null or ended_at>clock_timestamp())) then
+      raise exception 'SCHEDULE: Stop your current timer or review overlapping logged hours.';
+    end if;
+    insert into public.app_job_time(id,job_id,location_id,person_id,started_at) values(p_request,p_job,job.location_id,p_actor,clock_timestamp()) returning * into result;
   elsif p_action='manual' and actor.role<>'technician' and p_start is not null and p_end>p_start and
     exists(select 1 from public.app_profiles where id=p_person and active and role<>'customer'
       and (location_id is null or location_id=job.location_id)) then
@@ -749,8 +780,8 @@ begin
       coalesce(ended_at,'infinity'::timestamptz)>p_start) then
       raise exception 'SCHEDULE: This entry overlaps the worker’s logged time.';
     end if;
-    insert into public.app_job_time(id,job_id,person_id,started_at,ended_at,note)
-      values(p_request,p_job,p_person,p_start,p_end,p_note) returning * into result;
+    insert into public.app_job_time(id,job_id,location_id,person_id,started_at,ended_at,note)
+      values(p_request,p_job,job.location_id,p_person,p_start,p_end,p_note) returning * into result;
   else raise exception 'SCHEDULE: Check the job or manual labor times.'; end if;
   return result;
 end;
@@ -775,9 +806,15 @@ declare
   part public.app_records;
   result public.app_material_usage;
   current_stock integer;
+  worker public.app_profiles;
 begin
   select * into job from public.app_records where id=p_job and kind='job' for update;
-  if job.id is null then raise exception 'SCHEDULE: The job is unavailable.'; end if;
+  select * into worker from public.app_profiles where id=p_actor and active;
+  if job.id is null or worker.id is null or worker.role not in ('owner','manager','staff','technician') or
+    (worker.role='staff' and worker.location_id is not null and job.location_id is distinct from worker.location_id) or
+    (worker.role='technician' and (job.assignee_id is distinct from p_actor or job.status not in ('scheduled','in_progress'))) then
+    raise exception 'ACCESS: Use an active assigned job.';
+  end if;
   select * into result from public.app_material_usage where id=p_request for update;
   if result.id is not null and result.job_id<>job.id then raise exception 'SCHEDULE: This usage request has already been used.'; end if;
   if p_action='reverse' then
@@ -790,7 +827,12 @@ begin
       jsonb_build_object('part',result.part_id,'quantity',result.quantity,'reason',p_note));
     return result;
   end if;
-  if result.id is not null then return result; end if;
+  if result.id is not null then
+    if result.part_id is distinct from p_part or result.quantity is distinct from p_quantity then
+      raise exception 'STALE: This stock request was already used.';
+    end if;
+    return result;
+  end if;
   select * into part from public.app_records where id=p_part and kind='part' and status='active' for update;
   current_stock:=coalesce((part.data->>'on_hand')::integer,0);
   if job.status in ('completed','archived','cancelled') or part.id is null or
@@ -902,6 +944,8 @@ grant execute on function public.app_change_home_credit(uuid,uuid,uuid,uuid,text
 
 create unique index app_home_status_labels on public.app_records((data->>'target'),(data->>'stage'))
   where kind='status_label' and status='active';
+create unique index app_home_status_label_name on public.app_records((data->>'target'),lower(title))
+  where kind='status_label' and status='active';
 
 create function public.app_link_home_job_site(p_actor uuid,p_job uuid,p_version integer)
 returns public.app_records language plpgsql set search_path=public,pg_catalog as $$
@@ -937,3 +981,178 @@ end;
 $$;
 revoke all on function public.app_link_home_job_site(uuid,uuid,integer) from public,anon,authenticated;
 grant execute on function public.app_link_home_job_site(uuid,uuid,integer) to service_role;
+
+create function public.app_home_job_history(p_actor uuid,p_job uuid,p_offset integer)
+returns jsonb language plpgsql stable set search_path=public,pg_catalog as $$
+declare worker public.app_profiles; job public.app_records; field_only boolean;
+begin
+  select * into worker from public.app_profiles where id=p_actor and active;
+  select * into job from public.app_records where id=p_job and kind='job';
+  field_only:=worker.role='technician';
+  if job.id is null or worker.id is null or worker.role not in ('owner','manager','staff','technician') or
+    (worker.role='staff' and worker.location_id is not null and job.location_id is distinct from worker.location_id) or
+    (field_only and job.assignee_id is distinct from worker.id) then
+    raise exception 'ACCESS: The job is unavailable.';
+  end if;
+  if field_only then
+    return (
+      with visits as (
+        select md5(prior.id::text||job.id::text) as key,case when prior.assignee_id=worker.id then prior.id end as id,
+          coalesce(service.title,'Service visit') as title,prior.status,'Visit' as type,
+          coalesce(prior.starts_at,prior.created_at) as date,nullif(prior.data->>'completion','') as completion
+        from public.app_records prior
+        left join public.app_records service on service.id=(prior.data->>'service')::uuid and service.kind='service'
+        where prior.kind='job' and prior.customer_id=job.customer_id and prior.id<>job.id
+          and prior.location_id is not distinct from job.location_id
+          and (prior.status='completed' or prior.status='archived' and prior.data ? 'completed_at')
+          and coalesce(prior.starts_at,prior.created_at)<coalesce(job.starts_at,now())
+          and (case when job.data->>'site' is not null then prior.data->>'site'=job.data->>'site'
+            else nullif(trim(job.data->>'address'),'') is not null
+              and lower(trim(prior.data->>'address'))=lower(trim(job.data->>'address')) end)
+        order by date desc,prior.id
+        offset greatest(0,p_offset) limit 21
+      )
+      select jsonb_build_object('rows',coalesce((select jsonb_agg(to_jsonb(row) order by row.date desc,row.key)
+        from (select * from visits limit 20) row),'[]'::jsonb),'more',(select count(*)>20 from visits))
+    );
+  end if;
+  return (
+    with related as materialized (
+      select record.* from public.app_records record
+      where record.customer_id=job.customer_id and record.kind in ('job','invoice')
+        and (worker.role<>'staff' or worker.location_id is null or record.location_id=worker.location_id)
+    ), charges as materialized (
+      select payment.id,payment.record_id,related.title,payment.status,payment.paid_at,
+        payment.amount+coalesce(credit.amount,0) as amount,
+        payment.refunded+case when credit.reversed_at is not null then credit.amount else 0 end as refunded
+      from related join public.app_payments payment on payment.record_id=related.id
+      left join public.app_home_credits credit on credit.source_payment=payment.id
+      where related.kind='invoice' and payment.status in ('paid','refunded') and payment.paid_at is not null
+    ), timeline as (
+      select related.kind||':'||related.id as key,related.id,related.title,related.status,
+        case when related.kind='job' then 'Visit' else 'Invoice' end as type,
+        coalesce(related.starts_at,related.created_at) as date,
+        case when related.kind='invoice' then related.amount_cents end as amount,null::integer as refunded
+      from related where related.id<>job.id
+      union all
+      select 'payment:'||charges.id,charges.record_id,charges.title,charges.status,'Receipt',
+        charges.paid_at,charges.amount,charges.refunded from charges
+    ), page as (
+      select * from timeline order by date desc,key offset greatest(0,p_offset) limit 21
+    )
+    select jsonb_build_object('summary',jsonb_build_object(
+      'visits',(select count(*) from related where kind='job' and (status='completed' or status='archived' and data ? 'completed_at')),
+      'invoiced',(select coalesce(sum(amount_cents),0) from related where kind='invoice' and status not in ('draft','void')),
+      'received',(select coalesce(sum(amount),0) from charges),'refunded',(select coalesce(sum(refunded),0) from charges)),
+      'rows',coalesce((select jsonb_agg(to_jsonb(row) order by row.date desc,row.key) from (select * from page limit 20) row),'[]'::jsonb),
+      'more',(select count(*)>20 from page))
+  );
+end;
+$$;
+revoke all on function public.app_home_job_history(uuid,uuid,integer) from public,anon,authenticated;
+grant execute on function public.app_home_job_history(uuid,uuid,integer) to service_role;
+
+create table public.app_job_time_edits (
+  request_id uuid primary key,
+  entry_id uuid not null references public.app_job_time(id),
+  actor_id uuid not null references public.app_profiles(id),
+  reason text not null,
+  old_start timestamptz not null, old_end timestamptz not null,
+  new_start timestamptz not null, new_end timestamptz not null,
+  created_at timestamptz not null default now()
+);
+alter table public.app_job_time_edits enable row level security;
+revoke all on public.app_job_time_edits from public,anon,authenticated;
+grant select,insert on public.app_job_time_edits to service_role;
+create index app_job_time_report_span on public.app_job_time(started_at,ended_at) where ended_at is not null;
+
+create function public.app_change_work_hours(p_actor uuid,p_request uuid,p_action text,p_entry uuid,p_version integer,
+  p_worker uuid,p_location uuid,p_start timestamptz,p_end timestamptz,p_reason text)
+returns public.app_job_time language plpgsql set search_path=public,pg_catalog as $$
+declare actor public.app_profiles; entry public.app_job_time; audit public.app_job_time_edits; worker uuid; site uuid;
+begin
+  select * into actor from public.app_profiles where id=p_actor and active and role in ('owner','manager','staff');
+  if actor.id is null then raise exception 'ACCESS: A staff account is required.'; end if;
+  if p_start is null or p_end is null or p_end<=p_start or length(trim(coalesce(p_reason,'')))<2 then
+    raise exception 'SCHEDULE: Enter valid times and a correction reason.';
+  end if;
+  if p_action='correct' then
+    select * into entry from public.app_job_time where id=p_entry and ended_at is not null;
+    if entry.id is null then raise exception 'SCHEDULE: Choose a completed time entry.'; end if;
+    worker:=entry.person_id;site:=entry.location_id;
+    if entry.job_id is not null then perform id from public.app_records where id=entry.job_id for update; end if;
+  elsif p_action='add' then
+    worker:=p_worker;site:=p_location;
+    if not exists(select 1 from public.app_records where id=site and kind='location' and status='active') or
+      not exists(select 1 from public.app_profiles where id=worker and active and role in ('owner','manager','staff','technician')
+        and (location_id is null or location_id=site)) then
+      raise exception 'SCHEDULE: Select a worker and an eligible location.';
+    end if;
+  else raise exception 'SCHEDULE: Choose a valid hours action.'; end if;
+  if actor.role='staff' and actor.location_id is not null and site is distinct from actor.location_id then
+    raise exception 'ACCESS: Choose an entry at your location.';
+  end if;
+  perform pg_advisory_xact_lock(hashtextextended(worker::text,82));
+  if p_action='correct' then
+    select * into entry from public.app_job_time where id=p_entry for update;
+    select * into audit from public.app_job_time_edits where request_id=p_request;
+    if audit.request_id is not null then
+      if audit.entry_id is distinct from p_entry or audit.actor_id is distinct from p_actor or
+        audit.new_start is distinct from p_start or audit.new_end is distinct from p_end or audit.reason is distinct from p_reason then
+        raise exception 'STALE: This correction request was already used.';
+      end if;
+      return entry;
+    end if;
+    if entry.version<>p_version then raise exception 'STALE: Refresh the time entry before correcting it.'; end if;
+  else
+    select * into entry from public.app_job_time where id=p_request for update;
+    if entry.id is not null then
+      if entry.person_id=worker and entry.location_id=site and entry.job_id is null and
+        entry.started_at=p_start and entry.ended_at=p_end and entry.note=p_reason then return entry; end if;
+      raise exception 'STALE: This time entry request was already used.';
+    end if;
+  end if;
+  if exists(select 1 from public.app_job_time where person_id=worker and id is distinct from p_entry and
+    started_at<p_end and coalesce(ended_at,'infinity'::timestamptz)>p_start) then
+    raise exception 'SCHEDULE: These hours overlap another entry for this worker.';
+  end if;
+  if p_action='add' then
+    insert into public.app_job_time(id,location_id,person_id,started_at,ended_at,note)
+      values(p_request,site,worker,p_start,p_end,p_reason) returning * into entry;
+  else
+    insert into public.app_job_time_edits(request_id,entry_id,actor_id,reason,old_start,old_end,new_start,new_end)
+      values(p_request,entry.id,p_actor,p_reason,entry.started_at,entry.ended_at,p_start,p_end);
+    update public.app_job_time set started_at=p_start,ended_at=p_end,note=p_reason,version=version+1
+      where id=p_entry returning * into entry;
+    if entry.job_id is not null then
+      insert into public.app_events(record_id,actor_id,type,detail) values(entry.job_id,p_actor,'labor_corrected',
+        jsonb_build_object('entry',entry.id,'message',p_reason));
+    end if;
+  end if;
+  return entry;
+end;
+$$;
+revoke all on function public.app_change_work_hours(uuid,uuid,text,uuid,integer,uuid,uuid,timestamptz,timestamptz,text) from public,anon,authenticated;
+grant execute on function public.app_change_work_hours(uuid,uuid,text,uuid,integer,uuid,uuid,timestamptz,timestamptz,text) to service_role;
+
+create function public.app_work_hours_report(p_actor uuid,p_location uuid,p_worker uuid,p_from timestamptz,p_through timestamptz)
+returns table(id uuid,version integer,worker text,job text,location text,zone text,starts_at timestamptz,ends_at timestamptz,counted_seconds numeric,note text,
+  correction_count bigint)
+language sql stable set search_path=public,pg_catalog as $$
+  select entry.id,entry.version,person.name,coalesce(job.title,'Standalone hours'),coalesce(place.title,''),
+    coalesce(place.data->>'timezone',''),entry.started_at,entry.ended_at,
+    extract(epoch from least(entry.ended_at,p_through)-greatest(entry.started_at,p_from)),entry.note,
+    (select count(*) from public.app_job_time_edits edit where edit.entry_id=entry.id)
+  from public.app_job_time entry
+  join public.app_profiles actor on actor.id=p_actor and actor.active and actor.role in ('owner','manager','staff')
+  join public.app_profiles person on person.id=entry.person_id
+  left join public.app_records job on job.id=entry.job_id
+  left join public.app_records place on place.id=entry.location_id
+  where entry.ended_at>p_from and entry.started_at<p_through
+    and (actor.role<>'staff' or actor.location_id is null or entry.location_id=actor.location_id)
+    and (p_location is null or entry.location_id=p_location)
+    and (p_worker is null or entry.person_id=p_worker)
+  order by entry.started_at,entry.id
+$$;
+revoke all on function public.app_work_hours_report(uuid,uuid,uuid,timestamptz,timestamptz) from public,anon,authenticated;
+grant execute on function public.app_work_hours_report(uuid,uuid,uuid,timestamptz,timestamptz) to service_role;

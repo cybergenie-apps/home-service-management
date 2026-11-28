@@ -31,17 +31,23 @@ export async function queueMessage(
   }
   const snapshot=input.channel==="email"?await collectDocument(row):null;
   const cc=snapshot?stringValue(row.data.document_cc):"";
-  let body = input.body;
+  let suffix="";
+  let issuedToken:string|null=null;
+  const expires=new Date(Date.now()+30*86400000).toISOString();
   if (input.link) {
     const token = newToken();
-    must(await db.from("app_portal_links").insert({token_hash:tokenHash(token),record_id:row.id,
-      expires_at:new Date(Date.now()+30*86400000).toISOString()}));
-    body += "\n\nView and manage this item: " + appOrigin() + "/portal/" + token;
+    must(await db.from("app_portal_links").insert({token_hash:tokenHash(token),record_id:row.id,expires_at:expires}));
+    suffix += "\n\nView and manage this item: " + appOrigin() + "/portal/" + token;
+    if(snapshot) {
+      issuedToken=newToken();
+      suffix += "\nView the issued document: " + appOrigin() + "/issued/" + issuedToken;
+    }
   }
-  if (input.channel === "sms") body += "\nReply STOP to opt out.";
-  const fields = {record_id:row.id,channel:input.channel,recipient,subject:input.subject,body:body.slice(0,4000),
+  if (input.channel === "sms") suffix += "\nReply STOP to opt out.";
+  const fields = {record_id:row.id,channel:input.channel,recipient,subject:input.subject,body:input.body.slice(0,4000-suffix.length)+suffix,
     due_at:input.due ?? new Date().toISOString(),dedup_key:input.dedup ?? null,
-    document_snapshot:snapshot,document_cc:z.email().safeParse(cc).success && cc!==recipient?cc:null};
+    document_snapshot:snapshot,document_token_hash:issuedToken?tokenHash(issuedToken):null,
+    document_expires_at:issuedToken?expires:null,document_cc:z.email().safeParse(cc).success && cc!==recipient?cc:null};
   if (input.dedup) must(await db.from("app_messages").upsert(fields,{onConflict:"dedup_key",ignoreDuplicates:true}));
   else must(await db.from("app_messages").insert(fields));
   return {status:"queued"};

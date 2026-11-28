@@ -67,7 +67,7 @@ The required steps are recorded on the job and included in its staff work order.
 
 Run `npm run check` for lint, types, unit tests and a production build. With a fresh local Supabase database and demo seed, run `npm run test:db` and `npm run test:e2e`. See [deployment and local setup](DEPLOY.md) for the required environment. The suites use fictional records and simulated providers.
 
-The browser suite follows a service request through an accepted estimate, dispatch and invoice payment. It also verifies credit allocation and reversal, original document snapshots, a reusable site, time-entry retries and the assigned technician’s mobile view.
+The browser suite follows a service request through estimate acceptance, dispatch and invoice payment. It also verifies an unchanged recipient document after the live invoice is edited, older financial history beyond the workspace list, role-scoped field history, simultaneous stock requests, field task updates, hours corrections and CSV totals, and status labels that preserve the original keys.
 
 ## Workflow references
 
@@ -79,7 +79,7 @@ The shared scope covers day-to-day first-party workflows. Vendor-operated market
 
 Open **Dispatch board** to review a day by technician. Open a job to inspect the details, or select **Reschedule** to change the technician and time. You can also drag a visit to another technician and confirm its time before saving.
 
-The job editor shows recent visits and invoices for the customer, with collected amounts after refunds. Jobs and invoices get stable numbers when created. Owners can set prefixes in **Document settings**.
+Open a job to see the customer's completed visit count, total invoiced, payments received, refunds and net collected. The timeline links to visits, invoices and receipts from the customer's full recorded history. Select **Load earlier records** to see more. Staff scoped to one location see records from that location. An assigned technician sees prior completed work at the same customer site and its service summaries. Jobs and invoices get stable numbers when created. Owners can set prefixes in **Document settings**.
 
 In an open invoice, go to **Customer tools → Offline receipts** to record a check, cash payment or bank transfer. A partial receipt lowers the amount available through Stripe. Choose **Reverse** on an offline receipt to record a correction with a reason.
 
@@ -87,11 +87,13 @@ In an open invoice, go to **Customer tools → Offline receipts** to record a ch
 
 Create **Customer sites** for reusable addresses and contacts. Select a site when scheduling a job and attach any equipment serviced. Updating the site keeps the address saved with older visits. Link several visits with **Projects** and set the customer arrival window independently of the work slot.
 
-Add per-visit **Job tasks** and check off the required service steps before completion. Invite **Field technician** accounts and assign them to jobs. They can open and update those jobs with the field view. Search from **Search workspace** for customer names, addresses, phone digits or document numbers.
+Add per-visit **Job tasks** and check off required service steps before completion. Invite **Field technician** accounts and assign them to jobs. In an active assigned job, technicians can add supplementary tasks, update progress and finish required tasks. Search from **Search workspace** for customer names, addresses, phone digits or document numbers.
 
 ## Labor and materials
 
-A job’s **Labor and materials** section has start and stop controls for the signed-in worker. Office staff can add a timed manual entry with a reason. Configure **Stocked parts** first, then use a part on an active job or return it with a reason. Stock is checked and updated in the same transaction as the usage entry.
+A job’s **Labor and materials** section has start and stop controls for the signed-in worker. Configure **Stocked parts** first. Assigned technicians can issue a part against the job and return unused units with a reason. The field view shows quantities and availability. Office users can see recorded unit costs. A single transaction updates stock and the usage entry.
+
+Open **Work hours** to review completed timers and manual entries by date, worker and location. Use **Add standalone hours** for work outside a visit, or **Correct hours** and enter a reason to revise an existing entry. The database retains the original and revised times. The export includes seconds and decimal hours inside the selected pay period, with a total and correction counts.
 
 ## Dispatch, field work and billing
 
@@ -101,9 +103,9 @@ Technicians can use the assigned-job view to record time, issue materials from i
 
 The office can enter a check, bank transfer or cash receipt on an invoice. Any extra funds recorded on a customer invoice become customer credit. Use **Customer tools → Customer credit** on another invoice to apply or reverse the allocation. Stripe and offline entries share the collectible balance.
 
-Managers can set document numbering, terms, footer, logo and CC in **Document settings**. When an estimate or invoice email is queued, the app retains its subject, body and document snapshot. Find it in **Activity → Sent document history** with its delivery attempts.
+Managers can set document numbering, terms, footer, logo and CC in **Document settings**. With **Include customer link** selected, a queued estimate or invoice email includes a live customer portal and a separate **View the issued document** link that renders the saved document. Both links expire after 30 days. Find the original message and delivery attempts in **Activity → Sent document history**.
 
-Use **Custom fields** for additional typed information and **Workflow labels** to update display wording. Reports and automation use the original stage keys. Open **Today** for the current schedule and balances. Use the move controls to save your widget order in this browser. Use **Reports** to export a selected time period. Financial totals are available to the owner and managers.
+Use **Custom fields** for additional typed information and **Workflow labels** to set display wording, badge color and the order in filters and record editors. Reports and automation use the original stage keys. Open **Today** for the current schedule and balances. Use the move controls to save your widget order in this browser. Use **Reports** to export a selected time period. Financial totals are available to the owner and managers.
 
 ## Updated workflow screenshots
 
@@ -126,3 +128,25 @@ Use **Custom fields** for additional typed information and **Workflow labels** t
 ### Operations report
 
 ![The workspace shows dated metrics and the records included in the CSV export.](screenshots/operations-report.png)
+
+### Customer work and payment history
+
+![The job editor shows lifetime invoicing and collections with a timeline of visits, invoices and receipts.](screenshots/customer-job-history.png)
+
+### Work hours and payroll export
+
+![Office staff review job and standalone hours together and can correct entries or download a pay period.](screenshots/work-hours.png)
+
+### Materials and tasks on an assigned job
+
+![The technician can see on-hand materials and the return recorded on this job.](screenshots/field-job-materials.png)
+
+![The technician sees a required task marked done and a supplementary task in progress.](screenshots/field-job-tasks.png)
+
+### Issued invoice view
+
+![The recipient opens a printable view of the original issued invoice.](screenshots/issued-document.png)
+
+### Workflow labels
+
+![The jobs list displays the configured workflow label and color.](screenshots/workflow-labels.png)

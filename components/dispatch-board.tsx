@@ -3,9 +3,10 @@
 import { useState,type FormEvent } from "react";
 import type { AppRecord } from "@/lib/model";
 import { closedStates,stringValue,valueArray } from "@/lib/model";
-import { byTechnician,customerHistory,dispatchJobs,localDay } from "@/lib/dispatch";
+import { customStatus } from "@/lib/custom-fields";
+import { byTechnician,dispatchJobs,localDay } from "@/lib/dispatch";
 import { localInput } from "@/lib/validation";
-import { displayDate,Failure,Glyph,messageOf,Money,requestJson,Status } from "./ui";
+import { displayDate,Failure,Glyph,messageOf,requestJson,Status } from "./ui";
 
 export function DispatchBoard({records,zone,onOpen,reload}:{
   records:AppRecord[];zone:string;onOpen:(row:AppRecord)=>void;reload:()=>Promise<unknown>;
@@ -19,6 +20,7 @@ export function DispatchBoard({records,zone,onOpen,reload}:{
   const scoped = records.filter(row => !location || row.location_id===location || row.id===location);
   const active = scoped.filter(row => row.kind==="technician" && row.status==="active");
   const jobs = dispatchJobs(scoped,day,zone);
+  const statuses=customStatus(records,"job");
   const current = jobs.find(row => row.id===selected?.job);
   const currentZone = stringValue(current?.data.timezone) || zone;
 
@@ -82,7 +84,7 @@ export function DispatchBoard({records,zone,onOpen,reload}:{
             <button type="button" className="feed-item" onClick={()=>onOpen(row)}>
               <span><strong>{stringValue(row.data.document_number)} {row.title}</strong>
               <small>{displayDate(row.starts_at,stringValue(row.data.timezone)||zone)}</small></span>
-              <Status value={row.status}/>
+              <Status value={row.status} label={statuses.get(row.status)?.label} tone={statuses.get(row.status)?.tone}/>
             </button>
             {!closedStates.has(row.status) ? <button type="button" className="button subtle small" aria-label={"Reschedule "+row.title}
               onClick={()=>setSelected({job:row.id,tech:valueArray(row.data.technicians)[0] ?? ""})}>Reschedule</button>:null}
@@ -91,21 +93,4 @@ export function DispatchBoard({records,zone,onOpen,reload}:{
       })}
     </div>
   </>;
-}
-
-export function JobCustomerHistory({record,records,zone,onOpen}:{
-  record:AppRecord;records:AppRecord[];zone:string;onOpen:(row:AppRecord)=>void;
-}) {
-  const history = customerHistory(records,record);
-  return <section className="panel-gap pad-divider">
-    <h3>Customer work and payment history</h3>
-    <p>{history.visits} completed {history.visits===1?"visit":"visits"} · {Money(history.collected)} collected</p>
-    {history.recent.length ? <div className="feed-list linked">{history.recent.map(row=><button type="button" key={row.id} className="feed-item"
-      onClick={()=>onOpen(row)}>
-      <span><strong>{stringValue(row.data.document_number)} {row.title}</strong><small>
-        {displayDate(row.starts_at ?? row.created_at,stringValue(row.data.timezone)||zone)}
-        {row.kind==="invoice" ? " · "+Money(Number(row.data.paid_cents ?? 0))+" collected":""}
-      </small></span><Status value={row.status}/>
-    </button>)}</div>:<p className="muted">This customer has no earlier visits or invoices in your workspace.</p>}
-  </section>;
 }

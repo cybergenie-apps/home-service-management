@@ -6,7 +6,7 @@ import type { AppRecord } from "../../lib/model";
 import { localInput } from "../../lib/validation";
 
 const fixture = JSON.parse(readFileSync("artifacts/demo.json","utf8")) as {
-  ids:Record<string,string>;vendor:string;ownerEmail:string;vendorEmail:string;guestEmail:string;
+  ids:Record<string,string>;owner:string;vendor:string;ownerEmail:string;vendorEmail:string;guestEmail:string;
   otherEmail:string;password:string;unusedAt:string;unusedEnd:string;
 };
 const zone = "America/Los_Angeles";
@@ -355,7 +355,7 @@ test("staff can run and export an operational report",async ({page})=>{
   await page.screenshot({path:"artifacts/operations-report.png",animations:"disabled",fullPage:true});
 });
 
-test("invoice overpayment can be applied once and a queued document keeps its original title",async ({page})=>{
+testWithGuest("overpayment is allocated once and the recipient opens the original issued document",async ({page,guest})=>{
   await signIn(page);
   async function bill(title:string) {
     const response=await page.request.post("/api/record",{data:{kind:"invoice",title,status:"open",
@@ -393,6 +393,18 @@ test("invoice overpayment can be applied once and a queued document keeps its or
   const snapshot=await page.request.get("/api/documents/snapshot?id="+target.id+"&message="+message.id);
   expect(snapshot.ok(),await snapshot.text()).toBeTruthy();
   expect((await snapshot.json()).records[0].title).toBe(target.title);
+  const [live,issued]=(String(message.body).match(/https?:\/\/\S+/g)??[]).map(url=>new URL(url).pathname);
+  expect(live).toMatch(/^\/portal\//);
+  expect(issued).toMatch(/^\/issued\//);
+  await guest.goto(issued);
+  await expect(guest.getByRole("heading",{name:/Synthetic credit invoice/})).toBeVisible();
+  await expect(guest.getByText("Document as issued")).toBeVisible();
+  await expect(guest.getByRole("link",{name:"Workspace"})).toHaveCount(0);
+  await guest.screenshot({path:"artifacts/issued-document.png",animations:"disabled",fullPage:true});
+  await guest.goto(live);
+  await expect(guest.getByRole("heading",{name:/Renamed credit invoice/})).toBeVisible();
+  const invalid=await guest.goto("/issued/"+"a".repeat(43));
+  expect(invalid?.status()).toBe(404);
   const reverse=await page.request.post("/api/invoice/credit",{data:{id:target.id,request:randomUUID(),reference:body.request,
     action:"reverse",reason:"Correct synthetic allocation"}});
   expect(reverse.ok(),await reverse.text()).toBeTruthy();
@@ -431,8 +443,8 @@ test("visit addresses are reusable and a timer stop is safe to repeat",async ({p
   await page.screenshot({path:"artifacts/today-board.png",animations:"disabled",fullPage:true});
 });
 
-testWithGuest("a technician can open and update only assigned mobile work",async ({page,guest})=>{
-  const { admin }=await import("../../lib/database");
+testWithGuest("field staff see only assigned work and redacted site history, and can use materials and tasks",async ({page,guest})=>{
+  const { admin,must }=await import("../../lib/database");
   if(!["127.0.0.1","localhost"].includes(new URL(process.env.NEXT_PUBLIC_SUPABASE_URL??"").hostname))
     throw new Error("This role test requires disposable local Supabase.");
   const db=admin();
@@ -447,6 +459,36 @@ testWithGuest("a technician can open and update only assigned mobile work",async
   const job=records.find(row=>row.id===fixture.ids.primary)!;
   const assigned=await page.request.post("/api/record",{data:{id:job.id,kind:job.kind,title:job.title,version:job.version,data:{assignee:actor}}});
   expect(assigned.ok(),await assigned.text()).toBeTruthy();
+  const details=await assigned.json() as AppRecord;
+  const getHistory=()=>page.request.get("/api/jobs/history?id="+job.id).then(response=>response.json());
+  const before=(await getHistory()).summary;
+  const priorId=randomUUID();
+  const priorInvoice=randomUUID();
+  const otherJob=randomUUID();
+  const part=randomUUID();
+  const required=randomUUID();
+  const timestamp="2020-02-01T18:00:00Z";
+  const shared={customer_id:job.customer_id,location_id:job.location_id,created_at:timestamp};
+  const serviceAccess={site:details.data.site??null,address:details.data.address};
+  must(await db.from("app_records").insert([
+    {...shared,id:priorId,kind:"job",title:"Historical work office name",status:"completed",assignee_id:fixture.owner,starts_at:timestamp,
+      data:{...serviceAccess,service:fixture.ids.offer,completion:"Checked the furnace at this site.",notes:"Internal dispatch note"}},
+    {...shared,id:otherJob,kind:"job",title:"Historical job at another site",status:"completed",assignee_id:fixture.owner,starts_at:timestamp,
+      data:{address:"Different historical address",completion:"Other site service detail",service:fixture.ids.offer}},
+    {...shared,id:priorInvoice,kind:"invoice",title:"Historical invoice",status:"paid",amount_cents:40000,data:{}},
+    {id:part,kind:"part",title:"Field air filter",status:"active",location_id:job.location_id,data:{on_hand:1,cost:1200}},
+    {id:required,kind:"job_task",title:"Verify filter size",status:"open",parent_id:job.id,location_id:job.location_id,
+      data:{job:job.id,location:job.location_id,required_step:true}},
+  ],{defaultToNull:false}));
+  must(await db.from("app_payments").insert({record_id:priorInvoice,purpose:"invoice",status:"paid",amount:5000,
+    refunded:1500,currency:"usd",paid_at:timestamp}));
+  await page.goto("/workspace?record="+job.id);
+  const historyHeading=dialog(page).getByRole("heading",{name:"Customer work and payment history"});
+  const officeHistory=historyHeading.locator("..");
+  await expect(officeHistory.getByText("Lifetime invoiced")).toBeVisible();
+  await expect(officeHistory.getByText("Historical invoice").first()).toBeVisible();
+  await officeHistory.scrollIntoViewIfNeeded();
+  await page.screenshot({path:"artifacts/customer-job-history.png",animations:"disabled",fullPage:true});
   await guest.setViewportSize({width:390,height:844});
   await signIn(guest,email);
   const scoped=(await (await guest.request.get("/api/workspace")).json()).records as AppRecord[];
@@ -454,11 +496,129 @@ testWithGuest("a technician can open and update only assigned mobile work",async
   expect(scoped[0]).toMatchObject({amount_cents:0,customer_id:null});
   const denied=await guest.request.get("/api/record?id="+fixture.ids.otherRecord);
   expect(denied.status()).toBe(404);
+  const redacted=await guest.request.get("/api/jobs/history?id="+job.id);
+  expect(redacted.ok(),await redacted.text()).toBeTruthy();
+  const history=await redacted.json();
+  expect(history.summary).toBeUndefined();
+  expect(history.rows).toEqual([expect.objectContaining({title:"Seasonal tune-up",id:null,completion:"Checked the furnace at this site."})]);
+  expect(JSON.stringify(history)).not.toMatch(/Internal dispatch note|Historical invoice|Other site service detail/);
+  expect((await guest.request.get("/api/jobs/history-record?id="+priorId)).status()).toBe(404);
+  expect((await guest.request.get("/api/jobs/hours?from=2020-02-01&through=2020-02-01")).status()).toBe(403);
   await guest.goto("/workspace?record="+job.id);
   await expect(dialog(guest).getByRole("heading",{name:job.title})).toBeVisible();
   await expect(dialog(guest).getByRole("heading",{name:"Labor and materials"})).toBeVisible();
+  const visibleWork=()=>guest.request.get("/api/jobs/work?id="+job.id).then(response=>response.json());
+  const issue={id:job.id,part,quantity:1,action:"issue"};
+  const usage=await Promise.all([randomUUID(),randomUUID()].map(request=>guest.request.post("/api/jobs/material",{data:{...issue,request}})));
+  expect(usage.filter(response=>response.ok())).toHaveLength(1);
+  const stock=await visibleWork();
+  expect(stock.inventory).toEqual([{id:part,title:"Field air filter",stock:0}]);
+  expect(stock.parts).toHaveLength(1);
+  expect(stock.parts[0].unit_cost).toBeUndefined();
+  const returned=await guest.request.post("/api/jobs/material",{data:{id:job.id,request:stock.parts[0].id,action:"reverse",note:"Unused filter"}});
+  expect(returned.ok(),await returned.text()).toBeTruthy();
+  expect((await visibleWork()).inventory[0].stock).toBe(1);
+  expect((await guest.request.post("/api/jobs/material",{data:{...issue,id:otherJob,request:randomUUID()}})).status()).toBe(404);
+  expect((await guest.request.post("/api/jobs/tasks",{data:{id:otherJob,action:"add",request:randomUUID(),title:"Out of scope"}})).status()).toBe(404);
+  const requiredStep=(await visibleWork()).tasks.find((task:{id:string})=>task.id===required);
+  expect(requiredStep.required).toBe(true);
+  const requiredDone=await guest.request.post("/api/jobs/tasks",{data:{id:job.id,action:"progress",task:required,
+    status:"done",version:requiredStep.version}});
+  expect(requiredDone.ok(),await requiredDone.text()).toBeTruthy();
+  await guest.reload();
+  await dialog(guest).getByLabel("New task").fill("Photograph the filter label");
+  await dialog(guest).getByRole("button",{name:"Add job task"}).click();
+  const newTask=dialog(guest).getByLabel("Status for Photograph the filter label");
+  await expect(newTask).toHaveValue("open");
+  const progress=guest.waitForResponse(response=>new URL(response.url()).pathname==="/api/jobs/tasks"&&response.request().method()==="POST");
+  await newTask.selectOption("in_progress");
+  expect((await progress).ok()).toBeTruthy();
+  await expect(newTask).toHaveValue("in_progress");
+  const tasks=(await visibleWork()).tasks;
+  expect(tasks).toEqual(expect.arrayContaining([expect.objectContaining({title:"Photograph the filter label",
+    required:false,status:"in_progress"})]));
+  await dialog(guest).getByRole("heading",{name:"Labor and materials"}).scrollIntoViewIfNeeded();
+  await dialog(guest).getByText("Recorded · Returned",{exact:true}).scrollIntoViewIfNeeded();
+  await dialog(guest).screenshot({path:"artifacts/field-job-materials.png",animations:"disabled"});
+  await newTask.scrollIntoViewIfNeeded();
+  await dialog(guest).screenshot({path:"artifacts/field-job-tasks.png",animations:"disabled"});
   const done=await guest.request.post("/api/record",{data:{id:job.id,version:scoped[0].version,kind:"job",title:job.title,status:"in_progress",
     data:{completion:"Synthetic technician check on a mobile job."}}});
   expect(done.ok(),await done.text()).toBeTruthy();
   await guest.screenshot({path:"artifacts/technician-mobile.png",animations:"disabled",fullPage:true});
+
+  const filler="Synthetic workspace page "+randomUUID();
+  try {
+    must(await db.from("app_records").insert(Array.from({length:1001},()=>({kind:"project",status:"archived",title:filler}))));
+    const recent=(await (await page.request.get("/api/workspace")).json()).records as AppRecord[];
+    expect(recent.some(row=>row.id===priorId||row.id===priorInvoice)).toBe(false);
+    const all=await getHistory();
+    expect(all.summary).toEqual({visits:before.visits+2,invoiced:before.invoiced+40000,
+      received:before.received+5000,refunded:before.refunded+1500});
+    expect(all.rows).toEqual(expect.arrayContaining([expect.objectContaining({id:priorInvoice,type:"Receipt",amount:5000,refunded:1500})]));
+  } finally {
+    must(await db.from("app_records").delete().eq("title",filler).eq("kind","project"));
+  }
+});
+
+test("staff correct job and standalone hours and export the selected pay period",async ({page})=>{
+  await signIn(page);
+  const manual=await page.request.post("/api/jobs/clock",{data:{id:fixture.ids.primary,action:"manual",person:fixture.owner,
+    request:randomUUID(),start:"2020-02-04T07:30:00Z",end:"2020-02-04T09:00:00Z",note:"Historical service work"}});
+  expect(manual.ok(),await manual.text()).toBeTruthy();
+  const entry=await manual.json();
+  const correction={action:"correct",entry:entry.id,version:entry.version,request:randomUUID(),
+    start:"2020-02-04T07:30:00Z",end:"2020-02-04T09:30:00Z",reason:"Verified finish time"};
+  for(let retry=0;retry<2;retry++){
+    const saved=await page.request.post("/api/jobs/hours",{data:correction});
+    expect(saved.ok(),await saved.text()).toBeTruthy();
+    expect((await saved.json()).version).toBe(entry.version+1);
+  }
+  const stale=await page.request.post("/api/jobs/hours",{data:{...correction,request:randomUUID()}});
+  expect(stale.status()).toBe(409);
+  const add={action:"add",worker:fixture.owner,location:fixture.ids.site,reason:"Equipment preparation",request:randomUUID(),
+    start:"2020-02-04T19:00:00Z",end:"2020-02-04T20:00:00Z"};
+  const standalone=await page.request.post("/api/jobs/hours",{data:add});
+  expect(standalone.ok(),await standalone.text()).toBeTruthy();
+  const overlap=await page.request.post("/api/jobs/hours",{data:{...add,request:randomUUID(),start:"2020-02-04T19:30:00Z"}});
+  expect(overlap.ok()).toBeFalsy();
+  expect(await overlap.text()).toContain("overlap");
+  await page.getByRole("button",{name:"Work hours",exact:true}).click();
+  await page.getByLabel("From",{exact:true}).fill("2020-02-04");
+  await page.getByLabel("Through",{exact:true}).fill("2020-02-04");
+  await page.getByRole("combobox",{name:"Worker",exact:true}).selectOption(fixture.owner);
+  await page.getByRole("button",{name:"Run hours report"}).click();
+  await expect(page.getByRole("heading",{name:"2.5 hours in the selected period"})).toBeVisible();
+  await expect(page.getByText("Verified finish time · Corrections: 1")).toBeVisible();
+  await page.screenshot({path:"artifacts/work-hours.png",animations:"disabled",fullPage:true});
+  const download=await page.getByRole("link",{name:"Download payroll CSV"}).getAttribute("href");
+  const csv=await page.request.get(download!);
+  expect(csv.ok(),await csv.text()).toBeTruthy();
+  const contents=await csv.text();
+  expect(contents).toContain('"5400","1.5000","Verified finish time","1"');
+  expect(contents).toContain('"9000","2.5000"');
+});
+
+test("configured workflow labels apply badge colors and ordering without changing status keys",async ({page})=>{
+  await signIn(page);
+  for(const [stage,title,color,order] of [
+    ["in_progress","On site","Red",1],["scheduled","Visit scheduled","Amber",2],
+  ]){
+    const label=await page.request.post("/api/record",{data:{kind:"status_label",title,status:"active",
+      data:{target:"job",stage,badge_color:color,display_order:order}}});
+    expect(label.ok(),await label.text()).toBeTruthy();
+  }
+  await page.reload();
+  await page.getByTestId("nav-job").click();
+  const {records}=await (await page.request.get("/api/workspace")).json() as {records:AppRecord[]};
+  const status=records.find(record=>record.id===fixture.ids.primary)!.status;
+  const field=status==="in_progress";
+  const filters=page.getByLabel("Filter by status");
+  await expect(filters.locator("option").nth(1)).toHaveText("On site");
+  await expect(filters.locator("option").nth(2)).toHaveText("Visit scheduled");
+  const row=page.getByRole("row",{name:/Filter and thermostat service/});
+  await expect(row.locator(field?".alert":".warm")).toHaveText(field?"On site":"Visit scheduled");
+  await page.screenshot({path:"artifacts/workflow-labels.png",animations:"disabled",fullPage:true});
+  await row.getByRole("button",{name:/^Filter and thermostat service/}).click();
+  await expect(dialog(page).getByLabel("Status",{exact:true})).toHaveValue(status);
 });
