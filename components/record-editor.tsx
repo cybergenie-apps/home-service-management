@@ -2,10 +2,17 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
+import { ProjectSummary } from "./project-summary";
+import { CustomFields } from "./custom-fields";
+import { customFields,customStatus,readCustomValues } from "@/lib/custom-fields";
 import { ServiceSteps } from "./service-steps";
 import type { AppRecord, Charge, Conversion, Entity, EventRow, FileRow, MessageRow, PaymentPurpose, PortalView, Profile, RecordDraft } from "@/lib/model";
 import { allowedStates, isOperator, labelFor, numberValue, stringValue, valueArray } from "@/lib/model";
 import { allowedPayments } from "@/lib/payment-rules";
+import { HomeCredit } from "./home-credit";
+import { OfflineReceipts } from "./offline-receipts";
+import { JobCustomerHistory } from "./dispatch-board";
+import { FieldWork } from "./field-work";
 import { centsInput, fieldToDraft } from "@/lib/validation";
 import {
   defaultValue, displayDate, displayDetail, Failure, FieldInput, Glyph, lineItems, messageOf, Money, requestJson, sendFile, Status,
@@ -30,6 +37,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
   const dialog = useRef<HTMLDialogElement>(null);
   const [tab,setTab] = useState("details");
   const [title,setTitle] = useState(record?.title ?? initial?.title ?? "");
+  const [custom,setCustom]=useState(()=>readCustomValues(record?.data.custom_values));
   const [status,setStatus] = useState(record?.status ?? initial?.status ?? entity.states[0]);
   const [data,setData] = useState<Record<string,unknown>>(() => beginning(entity,record,initial));
   const [detail,setDetail] = useState<Details|null>(null);
@@ -44,7 +52,8 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
   const [billingAction,setBillingAction] = useState<"pause"|"resume"|"cancel"|null>(null);
   const [refundAmount,setRefundAmount] = useState("");
   const operator = isOperator(profile);
-  const editable = operator || profile.role === "vendor" && record?.kind === "ticket";
+  const editable = operator || profile.role === "vendor" && record?.kind === "ticket" ||
+    profile.role==="technician" && record?.kind==="job";
   const refZone = records.find(({id}) => id === data.location)?.data.timezone ?? record?.data.timezone;
   const timeZone = stringValue(refZone) || zone;
   const id = record?.id;
@@ -71,12 +80,14 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
   async function updateDetails() {
     if (id) setDetail(await requestJson<Details>("record?id="+id));
   }
+  const statusLabels=customStatus(records,entity.key);
+  const additional=customFields(records,entity.key,stringValue(data.location)||record?.location_id||null);
   async function save(event:FormEvent) {
     event.preventDefault();
     const allowed = operator ? data : Object.fromEntries(Object.entries(data)
-      .filter(([key])=>["starts_at","ends_at","resolution"].includes(key)));
+      .filter(([key])=>(profile.role==="technician"?["checked_steps","completion","notes"]:["starts_at","ends_at","resolution"]).includes(key)));
     const item = await run(() => requestJson<AppRecord>("record",{id,kind:entity.key,title,status,version:record?.version,
-      data:allowed}));
+      data:{...allowed,...(operator&&additional.length?{custom_values:custom}:{})}}));
     if (!item) return;
     setStatus(item.status);setTitle(item.title);setData(beginning(entity,item));setNotice("Saved.");
     await onSave(item);
@@ -141,14 +152,15 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
     : record && profile.role === "vendor" ? allowedStates(entity,record.status).filter((item)=>[record.status,"scheduled","in_progress","completed"].includes(item))
     : entity.states;
   const related = id ? records.filter((row)=>row.parent_id===id || row.data.asset===id || row.data.plan===id ||
-    row.data.preventive===id || record?.kind==="customer"&&row.customer_id===id).slice(0,25) : [];
+    row.data.preventive===id || row.data.site===id || row.data.equipment===id || row.data.project===id ||
+    record?.kind==="customer"&&row.customer_id===id).slice(0,25) : [];
   const requiredSteps = valueArray(record?.data.required_steps);
   const tabs = ["details",...(id ? ["activity"] : []),...(id && operator && entity.section==="operations" ? ["customer"] : [])];
 
   return <dialog className="record-dialog" ref={dialog} aria-labelledby="record-heading" onCancel={(event)=>{event.preventDefault();onClose();}}>
     <div className="drawer-header">
-      <div><p className="eyebrow">{entity.label}</p><h2 id="record-heading">{record?.title ?? "New "+entity.label.toLowerCase()}</h2></div>
-      {record ? <Status value={record.status}/>:null}
+      <div><p className="eyebrow">{entity.label}{record?.data.document_number ? " · "+String(record.data.document_number):""}</p><h2 id="record-heading">{record?.title ?? "New "+entity.label.toLowerCase()}</h2></div>
+      {record ? <Status value={record.status} label={statusLabels.get(record.status)}/>:null}
       <button className="button icon subtle" type="button" aria-label="Close record" onClick={onClose}><Glyph name="close"/></button>
     </div>
     <div className="drawer-tabs tab-list">
@@ -167,8 +179,8 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
             <label className="field"><span>Name</span><input required value={title} maxLength={180} readOnly={!operator}
               onChange={(event)=>setTitle(event.target.value)}/></label>
             <label className="field"><span>Status</span><select aria-label="Status" value={status} onChange={(event)=>setStatus(event.target.value)}>
-              {choices.map((item)=><option value={item} key={item}>{labelFor(item)}</option>)}</select></label>
-            {entity.fields.filter((field)=>operator || ["starts_at","ends_at","resolution"].includes(field.key)).map((field)=><FieldInput key={field.key}
+              {choices.map((item)=><option value={item} key={item}>{statusLabels.get(item)||labelFor(item)}</option>)}</select></label>
+            {entity.fields.filter((field)=>operator || (profile.role==="technician" ? ["completion","notes"] : ["starts_at","ends_at","resolution"]).includes(field.key)).map((field)=><FieldInput key={field.key}
               field={field} timezone={timeZone} value={data[field.key]} records={records} people={people}
               change={(value)=>setData((before)=>({...before,[field.key]:value}))}/>)}
             {operator && priced.length && entity.fields.some((field)=>field.key==="line_items") ? <div className="field wide">
@@ -182,6 +194,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
                       {description:item.title,quantity:1,price:centsInput(item.amount_cents)}]}));setPriceItem("");}}>
                   Add from price book</button></div></div>:null}
           </div>
+          {operator && additional.length?<CustomFields fields={additional} values={custom} change={(key,value)=>setCustom(old=>({...old,[key]:value}))}/>:null}
           {entity.fields.some((field)=>field.type==="datetime") ? <p className="muted">Times in {timeZone.replaceAll("_"," ")}.</p>:null}
         </form>: null}
         {!operator && record ? <dl className="read-grid">
@@ -191,18 +204,37 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
         {record?.kind==="pass" && detail?.creditsUsed!==undefined ?
           <p className="notice">{detail.creditsUsed} class credits used{record.data.unlimited ? " · Unlimited pass" :
             " · "+Math.max(0,numberValue(record.data.credits)-detail.creditsUsed)+" remaining"}.</p>:null}
+        {record?.kind==="job"&&operator&&record.customer_id&&record.data.address&&!record.data.site?
+          <button type="button" className="button subtle" disabled={busy} onClick={async()=>{
+            const saved=await run(()=>requestJson<AppRecord>("jobs/site",{id:record.id,version:record.version}));
+            if(saved){setData(beginning(entity,saved));await onSave(saved);}
+          }}>Save address as a customer site</button>:null}
+        {record?.kind==="project"&&operator?<ProjectSummary project={record} records={records} zone={timeZone} onOpen={onOpen}/>:null}
         {record && entity.document && operator ? <Link className="button subtle" href={"/workspace/print?id="+id} target="_blank">
           <Glyph name="document" size={16}/> Open {entity.document.toLowerCase()}</Link>:null}
         {record && operator && entity.conversion?.some((item)=>item.when.includes(record.status)) ?
           <div className="actions panel-gap">{entity.conversion.filter((item)=>item.when.includes(record.status))
             .map((item)=><button className="button subtle" type="button" key={item.label} onClick={()=>onConvert(record,item)}>
               {item.label}<Glyph name="right" size={16}/></button>)}</div>:null}
+        {record?.kind==="job" && editable ? <FieldWork job={record} records={records} people={people} profile={profile} zone={timeZone} reload={reload}/>:null}
+        {operator && record?.kind==="job" && record.customer_id ? <JobCustomerHistory record={record} records={records} zone={timeZone} onOpen={onOpen}/>:null}
         {related.length > 0 ? <section className="panel-gap"><h3>Linked work</h3><div className="feed-list linked">
           {related.map((row)=><button className="feed-item" key={row.id} onClick={()=>onOpen(row)}>
             <span><strong>{row.title}</strong><small>{labelFor(row.kind)}</small></span><Status value={row.status}/></button>)}
         </div></section>:null}
       </>:null}
       {tab==="activity" && id ? <>
+        {operator && detail?.messages.some(job=>job.document_snapshot)?<section className="panel-gap pad-divider">
+          <h3>Sent document history</h3>
+          {detail.messages.filter(job=>job.document_snapshot).map(job=><details key={job.id}>
+            <summary>{job.subject} · {labelFor(job.status)} · {job.attempts} attempts</summary>
+            <p>{job.body}</p>{job.document_cc?<p>CC {job.document_cc}</p>:null}
+            <Link className="button subtle small" href={"/workspace/print?id="+id+"&message="+job.id} target="_blank">Open original document</Link>
+            <ul>{job.delivery_history?.map(attempt=><li key={attempt.attempt}>
+              Attempt {attempt.attempt} · {labelFor(attempt.status)}{attempt.error?" · "+attempt.error:""}</li>)}</ul>
+          </details>)}
+        </section>:null}
+
         <section>
           <div className="section-heading"><div><h3>Activity</h3><p>Recent updates to this item.</p></div></div>
           {detail?.events.length ? <ol className="timeline">{detail.events.map((event)=><li key={event.id}>
@@ -222,11 +254,18 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
         </section>:null}
       </>:null}
       {tab==="customer" && record && operator ? <>
+        {record.kind==="invoice" && record.customer_id && ["owner","manager"].includes(profile.role)?
+          <HomeCredit record={record} onSave={onSave}/>:null}
         <section><h3>Customer link</h3><p>Share a link to this item, its status, and any available approvals or payments.</p>
           <div className="actions"><button className="button primary" disabled={busy} onClick={makeShare}><Glyph name="right" size={16}/> Create customer link</button>
             {share ? <Link className="button subtle" href={share} target="_blank">Open customer link</Link>:null}</div>
           {share ? <input aria-label="Customer link" className="share-url" readOnly value={share}/>:null}
         </section>
+        {["owner","manager"].includes(profile.role) && ["invoice","sale","pass","reservation"].includes(record.kind) &&
+          ((record.kind !== "pass" || record.data.period === "once") || detail?.payments.some(payment => payment.tender && payment.tender !== "stripe"))
+          ? <OfflineReceipts record={record} payments={detail?.payments ?? []} zone={timeZone}
+              canCollect={allowedPayments(entity,record).length > 0 && (record.kind !== "pass" || record.data.period === "once")}
+              onSaved={async updated => { await updateDetails(); await onSave(updated); }}/> : null}
         {entity.payments?.length ? <section className="pad-divider">
           <h3>Payments</h3>
           <div className="totals"><div><span>Total</span><strong>{Money(record.amount_cents)}</strong></div>
@@ -240,7 +279,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
           {detail?.payments.length ? <ul className="payment-list">{detail.payments.map((item)=><li key={item.id}>
             <span>{labelFor(item.purpose)} · {Money(item.amount)}{item.refunded ? " · refunded "+Money(item.refunded):""}</span>
             <Status value={item.status}/>
-            {["owner","manager"].includes(profile.role) && ["paid","issue"].includes(item.status) && item.provider_intent && item.refunded<item.amount ?
+            {["owner","manager"].includes(profile.role) && ["paid","issue"].includes(item.status) && (item.tender ?? "stripe")==="stripe" && item.provider_intent && item.refunded<item.amount ?
               <button className="button small subtle" onClick={()=>{setRefund(item.id);setRefundAmount("");}}>Refund</button>:null}
           </li>)}</ul>:null}
           {subscribed && record.kind==="pass" && record.status!=="ended" && ["owner","manager"].includes(profile.role) ? <div className="actions">

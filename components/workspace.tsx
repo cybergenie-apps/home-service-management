@@ -9,12 +9,19 @@ import type { AppDefinition, AppRecord, Conversion, Entity, Profile, RecordDraft
 import { closedStates, isOperator, labelFor, stringValue } from "@/lib/model";
 import { fieldToDraft } from "@/lib/validation";
 import { ApiError, displayDate, Failure, Glyph, messageOf, Money, requestJson, Status } from "./ui";
+import { customStatus } from "@/lib/custom-fields";
+import { TodayBoard } from "./today-board";
+import { BusinessReport } from "./business-report";
 import { RecordEditor } from "./record-editor";
-import { Calendar, Dashboard, Reports, Team } from "./workspace-views";
+import { Calendar, Dashboard, Team } from "./workspace-views";
 
 const app:AppDefinition = definition;
 type WorkspaceData = {profile:Profile;records:AppRecord[];team:Profile[];zone:string;mode:"live"|"demo"|"disabled"};
 type Editing = {key:string;kind:string;record?:AppRecord;initial?:RecordDraft};
+
+import { DispatchBoard } from "./dispatch-board";
+
+import { WorkspaceSearch } from "./workspace-search";
 
 export function Workspace() {
   const router = useRouter();
@@ -97,10 +104,10 @@ export function Workspace() {
     if (filter && row.status !== filter) return false;
     if (!showOlder && !filter && closedStates.has(row.status)) return false;
     const query = search.trim().toLowerCase();
-    return !query || [row.title,row.status,records.find(({id}) => id === row.customer_id)?.title,
+    return !query || [row.title,row.status,stringValue(row.data.tags),records.find(({id}) => id === row.customer_id)?.title,
       records.find(({id}) => id === row.location_id)?.title].some((value) => value?.toLowerCase().includes(query));
   });
-  const screenName = entity?.plural ?? ({overview:"Overview",calendar:"Calendar",reports:"Reports",team:"Team access"}[screen] || app.title);
+  const screenName = entity?.plural ?? ({overview:"Overview",today:"Today",dispatch:"Dispatch board",search:"Search workspace",calendar:"Calendar",reports:"Reports",team:"Team access"}[screen] || app.title);
   const editorEntity = editing && app.entities.find(({key}) => key === editing.kind);
   const sections = [
     {id:"operations",label:"Operations"},
@@ -119,6 +126,12 @@ export function Workspace() {
         <div className="nav-group">
           <button className={screen==="overview"?"selected":""} aria-current={screen==="overview"?"page":undefined}
             onClick={() => navigate("overview")}><Glyph name="overview"/><span>Overview</span></button>
+          {operator?<button type="button" className={screen==="today"?"selected":""} onClick={()=>navigate("today")}>
+            <Glyph name="activity"/><span>Today</span></button>:null}
+          {operator ? <button type="button" className={screen==="dispatch"?"selected":""} aria-current={screen==="dispatch"?"page":undefined}
+            onClick={()=>navigate("dispatch")}><Glyph name="tools"/><span>Dispatch board</span></button>:null}
+          {operator?<button type="button" className={screen==="search"?"selected":""} onClick={()=>navigate("search")}>
+            <Glyph name="search"/><span>Search workspace</span></button>:null}
           <button className={screen==="calendar"?"selected":""} aria-current={screen==="calendar"?"page":undefined}
             onClick={() => navigate("calendar")}><Glyph name="calendar"/><span>Calendar</span></button>
         </div>
@@ -160,8 +173,11 @@ export function Workspace() {
           <button className="icon plain" aria-label="Dismiss status" onClick={() => setUpdate("")}><Glyph name="close" size={14}/></button></div>:null}
         {screen==="overview" ? <Dashboard profile={profile} records={records} zone={zone} onOpen={open} onNavigate={navigate}
           onAdd={() => begin(app.focus[0])}/>:null}
+        {screen==="dispatch" && operator ? <DispatchBoard records={records} zone={zone} onOpen={open} reload={refresh}/>:null}
+        {screen==="search" && operator?<WorkspaceSearch onOpen={open}/>:null}
         {screen==="calendar" ? <Calendar records={records} zone={zone} onOpen={open}/>:null}
-        {screen==="reports" && operator ? <Reports records={records} zone={zone}/>:null}
+        {screen==="today" && operator?<TodayBoard records={records} profile={profile} zone={zone} onOpen={open}/>:null}
+        {screen==="reports" && operator ? <BusinessReport records={records} zone={zone} onOpen={open}/>:null}
         {screen==="team" && operator ? <Team team={team} records={records} profile={profile} mode={mode} refresh={refresh}/>:null}
         {entity ? <>
           <div className="view-heading">
@@ -202,6 +218,7 @@ function RecordsTable({entity,records,filtered,search,filter,zone,operator,older
     } catch(error) {setError(messageOf(error));}
     finally {setBusy(false);}
   }
+  const statusLabels=customStatus(records,entity.key);
   const hasSchedule = entity.fields.some((field) => field.key === "starts_at") || !!entity.reserve?.occurrence;
   const hasMoney = entity.fields.some((field) => field.key === "amount") || !!entity.payments;
   return <div className="panel records-panel">
@@ -210,7 +227,7 @@ function RecordsTable({entity,records,filtered,search,filter,zone,operator,older
         placeholder={"Search "+entity.plural.toLowerCase()+"…"} value={search} onChange={(event) => onSearch(event.target.value)}/></label>
       <select aria-label="Filter by status" value={filter} onChange={(event) => onFilter(event.target.value)}>
         <option value="">All active statuses</option>
-        {entity.states.map((state) => <option key={state} value={state}>{labelFor(state)}</option>)}
+        {entity.states.map((state) => <option key={state} value={state}>{statusLabels.get(state)||labelFor(state)}</option>)}
       </select>
       <label className="toggle-line toolbar-toggle"><input type="checkbox" checked={older} onChange={(event) => onOlder(event.target.checked)}/><span>Archived</span></label>
       {operator ? <div className="table-actions">
@@ -243,7 +260,7 @@ function RecordsTable({entity,records,filtered,search,filter,zone,operator,older
           <td><button type="button" className="table-record" onClick={() => onOpen(row)}>
             <span className="record-mark"><Glyph name={entity.icon} size={17}/></span>
             <span><strong>{row.title}</strong>{detail ? <small>{detail}</small>:null}</span></button></td>
-          <td><Status value={row.status}/></td>
+          <td><Status value={row.status} label={statusLabels.get(row.status)}/></td>
           {hasSchedule ? <td className="nowrap">{displayDate(row.starts_at,stringValue(row.data.timezone)||zone)}</td>:null}
           {hasMoney ? <td className="numeric">{row.amount_cents ? Money(row.amount_cents) : "—"}</td>:null}
           <td className="muted nowrap column-updated">{displayDate(row.updated_at,zone,false)}</td>

@@ -186,7 +186,7 @@ export function Team({team,records,profile,mode,refresh}:{team:Profile[];records
           <label className="field"><span>Email</span><input type="email" name="email" required/></label>
           <label className="field"><span>Role</span><select name="role" value={role} onChange={(event)=>setRole(event.target.value)}>
             {profile.role==="owner"?<option value="manager">Manager</option>:null}
-            <option value="staff">Staff</option><option value="vendor">Vendor</option><option value="customer">Customer</option>
+            <option value="staff">Staff</option><option value="vendor">Vendor</option><option value="technician">Field technician</option><option value="customer">Customer</option>
           </select></label>
           {role==="customer"?<label className="field"><span>Customer record</span><select name="customer" required>
             <option value="">Choose a customer</option>{records.filter((row)=>row.kind==="customer").map((row)=><option key={row.id} value={row.id}>{row.title}</option>)}

@@ -22,7 +22,7 @@ function cli(args) {
   return result.stdout;
 }
 
-console.log("Starting the local Supabase containers and applying migrations…");
+console.log("Starting local Supabase and initializing the v1 schema…");
 const excluded = "studio,imgproxy,postgres-meta,realtime,edge-runtime,logflare,vector,supavisor";
 cli(ci ? ["start","--exclude",excluded] : ["start"]);
 console.log("Local services started. Reading the demo connection settings…");

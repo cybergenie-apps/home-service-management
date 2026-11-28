@@ -23,13 +23,19 @@ export async function recordDetails(profile:Profile,id:string) {
   let eventQuery = db.from("app_events").select("id,actor_id,type,detail,created_at").eq("record_id",id);
   if (profile.role === "vendor") eventQuery = eventQuery.in("type",["created","status_changed","updated"]);
   const events = must(await eventQuery.order("id",{ascending:false}).limit(30)) as EventRow[];
-  if (profile.role === "vendor") return {files,events,messages:[],payments:[]};
+  if (profile.role === "vendor" || profile.role==="technician") return {files,events:events.filter(event=>
+    ["created","status_changed","updated"].includes(event.type)),messages:[],payments:[]};
   const [messageResult,paymentResult,creditResult] = await Promise.all([
     db.from("app_messages").select("*").eq("record_id",id).order("created_at",{ascending:false}).limit(20),
     db.from("app_payments").select("*").eq("record_id",id).order("created_at",{ascending:false}).limit(20),
     db.from("app_credit_uses").select("pass_id").eq("pass_id",id).eq("cycle",row.data.credit_cycle ?? 0),
   ]);
-  return {files,events,messages:must(messageResult) as MessageRow[],
+  const messages=must(messageResult) as MessageRow[];
+  const snapshotIds=messages.filter(row=>row.document_snapshot).map(row=>row.id);
+  const attempts=snapshotIds.length?must(await db.from("app_message_attempts").select("message_id,attempt,status,error")
+    .in("message_id",snapshotIds).order("attempt"))??[]:[];
+  return {files,events,messages:messages.map(job=>({...job,
+    delivery_history:attempts.filter(row=>row.message_id===job.id)})),
     payments:must(paymentResult) as Charge[],creditsUsed:(must(creditResult) as unknown[]).length};
 }
 
@@ -41,7 +47,7 @@ export async function teamDirectory(profile:Profile) {
 }
 
 export async function inviteTeam(
-  profile:Profile,input:{name:string;email:string;role:"manager"|"staff"|"vendor"|"customer";location?:string;customer?:string},
+  profile:Profile,input:{name:string;email:string;role:"manager"|"staff"|"vendor"|"customer"|"technician";location?:string;customer?:string},
 ) {
   assertManager(profile);
   if (profile.role !== "owner" && input.role === "manager") throw new AppError("Only an owner can invite a manager.",403);
@@ -135,7 +141,7 @@ export async function importRecords(kind:string,source:string,preview:boolean,pr
   const outcome = [];
   for (const [index,row] of rows.entries()) {
     try {
-      const data:Record<string,unknown> = {};
+      const data:Record<string,unknown> = row.custom_values?{custom_values:row.custom_values}:{};
       for (const field of entity.fields) {
         const raw = row[field.key];
         if (raw === undefined || raw === "") continue;
@@ -148,7 +154,13 @@ export async function importRecords(kind:string,source:string,preview:boolean,pr
         outcome.push({row:index+2,title:row.title,status:"already imported"});
         continue;
       }
-      const draft = parse(draftSchema,{id:key,kind,title:row.title,status:row.status||undefined,data});
+      let stage=row.status||undefined;
+      if(stage && !entity.states.includes(stage)) {
+        const match=must(await db.from("app_records").select("data").eq("kind","status_label").eq("status","active")
+          .eq("data->>target",kind).eq("title",stage).limit(1))?.[0];
+        stage=match?stringValue(match.data.stage):stage;
+      }
+      const draft = parse(draftSchema,{id:key,kind,title:row.title,status:stage,data});
       const prepared = await prepareRecord(db,draft,undefined,profile);
       if (!preview) await writePrepared(db,prepared,profile,{origin:"csv"});
       outcome.push({row:index+2,title:draft.title,status:preview ? "ready" : "imported"});

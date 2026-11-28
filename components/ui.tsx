@@ -38,9 +38,9 @@ export function displayDate(date:string|null|undefined,zone?:string,includeTime 
 const calm = new Set(["active","accepted","completed","confirmed","paid","closed","done","checked_in","reserved","approved","complete"]);
 const warm = new Set(["pending","held","awaiting_approval","overdue","payment_due","waitlisted","proposed","sent","triaged","open","paused","retry"]);
 const alert = new Set(["expired","declined","cancelled","void","needs_review","failed","issue","out_of_service"]);
-export function Status({value}:{value:string}) {
+export function Status({value,label}:{value:string;label?:string}) {
   const color = calm.has(value) ? "calm" : warm.has(value) ? "warm" : alert.has(value) ? "alert" : "neutral";
-  return <span className={"status "+color}><span aria-hidden="true"/>{labelFor(value)}</span>;
+  return <span className={"status "+color}><span aria-hidden="true"/>{label||labelFor(value)}</span>;
 }
 
 export class ApiError extends Error {
