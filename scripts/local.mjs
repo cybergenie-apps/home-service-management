@@ -47,7 +47,10 @@ const environment = {
   APP_LINK_SECRET:current.APP_LINK_SECRET || token(),
   CRON_SECRET:current.CRON_SECRET || token(),
   STRIPE_WEBHOOK_SECRET:current.STRIPE_WEBHOOK_SECRET || "whsec_local_" + token(),
-  LINQ_WEBHOOK_SECRET:current.LINQ_WEBHOOK_SECRET || "linq_local_" + token(),
+  TWILIO_ACCOUNT_SID:"AC" + "0".repeat(32),
+  TWILIO_AUTH_TOKEN:token(),
+  TWILIO_PHONE_NUMBER:"+14155550120",
+  TWILIO_VOICE_FORWARD_TO:"+14155550121",
   GOOGLE_SIGN_IN_ENABLED:"false",
   INTEGRATIONS_MODE:"demo",
 };

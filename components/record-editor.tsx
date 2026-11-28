@@ -306,7 +306,8 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
               <label className="field"><span>Channel</span><select name="channel"><option value="email">Email</option><option value="sms">SMS</option></select></label>
               <label className="field"><span>Send at (optional)</span><input type="datetime-local" name="due"/></label>
               <label className="field wide"><span>Subject</span><input name="subject" defaultValue={"Update on "+record.title} required maxLength={150}/></label>
-              <label className="field wide"><span>Message</span><textarea name="body" required rows={3} maxLength={3200}/></label>
+              <label className="field wide"><span>Message</span><textarea name="body" required rows={3} maxLength={3200}/>
+                <small>SMS is limited to 1,600 characters including the customer link and opt-out text.</small></label>
               <label className="toggle-line wide"><input name="link" type="checkbox" defaultChecked/><span>Include customer link</span></label>
             </div>
             <div className="actions"><button className="button primary" disabled={busy||!record.customer_id} type="submit">Queue message</button>

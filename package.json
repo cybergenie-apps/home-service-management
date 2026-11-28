@@ -33,6 +33,7 @@
     "react-dom": "19.2.7",
     "server-only": "0.0.1",
     "stripe": "23.2.0",
+    "twilio": "6.3.0",
     "zod": "^4.3.6"
   },
   "devDependencies": {
