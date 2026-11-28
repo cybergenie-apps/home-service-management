@@ -326,3 +326,21 @@ tbody tr:hover { background:#f8faf8; }
   .card-body,.pad { padding:13px; }
 }
 @media(prefers-reduced-motion:reduce) { *,*::before,*::after { transition:none!important; scroll-behavior:auto!important; } }
+
+.dispatch-lanes {
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr));
+  gap:1rem;
+  margin-top:1rem;
+}
+.dispatch-form { padding:0 1rem 1rem; }
+.dispatch-visit { display:grid; gap:.45rem; padding:.3rem 0 .8rem; }
+.dispatch-visit > button:last-child:not(.feed-item) { justify-self:start; margin-left:.7rem; }
+
+.v1-search-form { padding:1rem; }
+.v1-search-form input { flex:1; min-width:0; }
+
+.document-logo { object-fit: contain; object-position: left center; margin-block: 0 .7rem; }
+
+.today-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,22rem),1fr)); gap: 1rem; }
+.today-grid > section { min-width: 0; }

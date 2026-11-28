@@ -1,3 +1,4 @@
+import { customFields,fieldTargets,updateCustomValues } from "./custom-fields";
 import { randomUUID } from "node:crypto";
 import { definition as appDefinition } from "./definition";
 import { admin, first, must, type AdminClient } from "./database";
@@ -131,12 +132,18 @@ export async function prepareRecord(
   }
   if (profile) {
     if (previous) assertReader(profile,previous);
-    if (profile.role === "vendor") {
+    if (profile.role==="technician") {
+      const fields=new Set(["checked_steps","completion","notes"]);
+      if (!previous || previous.kind!=="job" || previous.assignee_id!==profile.id ||
+        Object.keys(draft.data??{}).some(key=>!fields.has(key)) || draft.title!==previous.title ||
+        !["scheduled","in_progress","completed"].includes(status)) throw new AppError("Use an assigned job to update field work.",403,"ACCESS");
+    } else if (profile.role === "vendor") {
       if (!previous || previous.kind !== "ticket" || !vendorStatuses.has(status) ||
         Object.keys(draft.data ?? {}).some((key) => !vendorFields.has(key)) || draft.title !== previous.title) {
         throw new AppError("Vendors can update scheduling and completion on assigned work orders.",403,"ACCESS");
       }
     } else assertOperator(profile);
+    if(["document_settings","custom_field","status_label"].includes(entity.key))assertManager(profile);
     if (entity.key === "ticket" && previous?.status !== status && status === "approved") assertManager(profile);
   }
   if (profile && previous?.kind === "pass" && previous.status !== status && ["active","paused","ended"].includes(status)) {
@@ -151,12 +158,38 @@ export async function prepareRecord(
   }
   const zone = await timezoneFor(db,entity,input,previous);
   const data = normalizeDraft(entity,input,zone,previous);
+  if(entity.key==="status_label") {
+    if(!entityFor(stringValue(data.target)).states.includes(stringValue(data.stage)))
+      throw new AppError("Enter a supported workflow status key.");
+  }
+  if(entity.key==="document_settings" && data.logo_url) {
+    const url=URL.parse(stringValue(data.logo_url));
+    if(url?.protocol!=="https:"||url.username||url.password) throw new AppError("Use a public HTTPS logo URL.");
+  }
   if (entity.key === "coupon" && data.code) data.code = stringValue(data.code).trim().toUpperCase();
   const references = await referenceRecords(db,entity,data);
   if (entity.key === "service") {
     data.required_steps_template = checklistTitles(stringValue(data.required_steps_template)).join("\n") || null;
   }
+  if (entity.key==="job" || entity.key==="estimate") {
+    const site=references.get(stringValue(data.site));
+    const asset=references.get(stringValue(data.equipment));
+    if (site && data.customer && site.customer_id!==data.customer) throw new AppError("Choose a site for this customer.");
+    if (site && !data.customer) data.customer=site.customer_id;
+    if (asset && (!site || asset.parent_id!==site.id)) throw new AppError("Choose equipment installed at the selected site.");
+    if (site && (!previous || previous.data.site!==data.site) && site.data.address) data.address=site.data.address;
+  }
   if (entity.key === "job") {
+    const arrivalStart=Date.parse(stringValue(data.arrival_from));
+    const arrivalEnd=Date.parse(stringValue(data.arrival_to));
+    if ((Number.isFinite(arrivalStart) || Number.isFinite(arrivalEnd)) && !(arrivalEnd>arrivalStart)) {
+      throw new AppError("Enter both arrival times in the correct order.");
+    }
+    if (status==="completed" && previous) {
+      const unfinished=must(await db.from("app_records").select("id").eq("kind","job_task").eq("parent_id",previous.id)
+        .eq("data->>required_step","true").not("status","in","(done,archived)").limit(1));
+      if (unfinished?.length) throw new AppError("Complete the required job tasks before finishing.",409,"CHECKLIST");
+    }
     const service = references.get(stringValue(data.service));
     const required = previous ? valueArray(previous.data.required_steps)
       : checklistTitles(stringValue(service?.data.required_steps_template));
@@ -191,6 +224,12 @@ export async function prepareRecord(
   if (location && entity.fields.some((field) => field.key === "location")) {
     data.location = location;
     if (zone === defaultZone && occurrence?.data.timezone) data.timezone = occurrence.data.timezone;
+  }
+  if(profile && isOperator(profile) && fieldTargets.some(kind=>kind===entity.key)) {
+    const configs=must(await db.from("app_records").select("*").eq("kind","custom_field")
+       .eq("status","active").eq("data->>target",entity.key).limit(150)) as AppRecord[];
+    const active=customFields(configs,entity.key,location);
+    if(active.length) data.custom_values=JSON.stringify(updateCustomValues(active,previous?.data.custom_values,draft.data?.custom_values,true));
   }
   if (customer && entity.fields.some((field) => field.key === "customer")) data.customer = customer;
 
@@ -306,6 +345,7 @@ export async function saveRecord(draft: RecordDraft, profile: Profile) {
 export async function listWorkspace(profile: Profile) {
   const db = admin();
   let query = db.from("app_records").select("*").order("created_at",{ascending:false}).limit(1000);
+  if (profile.role === "technician") query = query.eq("assignee_id",profile.id).eq("kind","job");
   if (profile.role === "vendor") query = query.eq("assignee_id",profile.id);
   if (profile.role === "customer") {
     if (!profile.customer_id) return [];
@@ -320,6 +360,11 @@ export async function listWorkspace(profile: Profile) {
 
 export function visibleRecord(profile: Profile,row:AppRecord):AppRecord {
   if (isOperator(profile)) return row;
+  if (profile.role==="technician") {
+    const keys=new Set(["address","starts_at","ends_at","arrival_from","arrival_to","service",
+      "completion","notes","required_steps","checked_steps","timezone","document_number"]);
+    return {...row,amount_cents:0,customer_id:null,data:Object.fromEntries(Object.entries(row.data).filter(([key])=>keys.has(key)))};
+  }
   const fields = profile.role === "vendor" ? new Set([
     ...entityFor(row.kind).expose ?? [],"entry_notes","availability","resolution","timezone",
   ]) : new Set([...entityFor(row.kind).expose ?? [],"payment_status","paid_cents","timezone"]);

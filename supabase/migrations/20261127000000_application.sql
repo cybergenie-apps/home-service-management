@@ -1,7 +1,7 @@
 create table public.app_profiles (
   id uuid primary key references auth.users(id) on delete cascade,
   name text not null check (length(name) between 1 and 120),
-  role text not null check (role in ('owner','manager','staff','vendor','customer')),
+  role text not null check (role in ('owner','manager','staff','vendor','customer','technician')),
   location_id uuid,
   customer_id uuid,
   active boolean not null default true
@@ -94,6 +94,9 @@ create table public.app_payments (
   status text not null default 'open' check (status in ('open','paid','void','issue','refunded')),
   target_status text,
   period text check (period in ('month','year')),
+  tender text not null default 'stripe' check (tender in ('stripe','cash','check','bank','other')),
+  reference text,
+  recorded_by uuid references public.app_profiles(id),
   provider_checkout text unique,
   provider_intent text,
   provider_subscription text,
@@ -105,6 +108,44 @@ create table public.app_payments (
 create unique index app_payments_open on public.app_payments(record_id, purpose) where status = 'open';
 create index app_payments_record on public.app_payments(record_id, created_at desc);
 create index app_payments_intent on public.app_payments(provider_intent);
+
+create table public.app_home_credits (
+  id uuid primary key,
+  customer_id uuid not null references public.app_records(id),
+  source_payment uuid unique references public.app_payments(id),
+  amount integer not null check (amount>0),
+  tender text check (tender in ('cash','check','bank','other')),
+  notes text not null check (length(notes) between 1 and 400),
+  recorded_at timestamptz not null default now(),
+  recorded_by uuid not null references public.app_profiles(id),
+  reversed_at timestamptz
+);
+create table public.app_home_credit_allocations (
+  id uuid primary key,
+  credit_id uuid not null references public.app_home_credits(id),
+  invoice_id uuid not null references public.app_records(id),
+  amount integer not null check (amount>0),
+  applied_at timestamptz not null default now(),
+  applied_by uuid not null references public.app_profiles(id),
+  reversed_at timestamptz,
+  reversal_reason text,
+  reversed_by uuid references public.app_profiles(id)
+);
+create index app_home_credits_customer on public.app_home_credits(customer_id);
+create index app_home_credit_allocations_invoice on public.app_home_credit_allocations(invoice_id) where reversed_at is null;
+create index app_home_credit_allocations_credit on public.app_home_credit_allocations(credit_id) where reversed_at is null;
+alter table public.app_home_credits enable row level security;
+alter table public.app_home_credit_allocations enable row level security;
+revoke all on public.app_home_credits,public.app_home_credit_allocations from anon,authenticated;
+grant select,insert,update on public.app_home_credits,public.app_home_credit_allocations to service_role;
+
+create function public.app_home_invoice_credit(p_invoice uuid)
+returns integer language sql stable set search_path=public,pg_catalog as $$
+  select coalesce(sum(amount),0)::integer from public.app_home_credit_allocations
+  where invoice_id=p_invoice and reversed_at is null
+$$;
+revoke all on function public.app_home_invoice_credit(uuid) from public,anon,authenticated;
+grant execute on function public.app_home_invoice_credit(uuid) to service_role;
 
 create table public.app_provider_events (
   provider text not null,
@@ -126,6 +167,8 @@ create table public.app_messages (
   leased_at timestamptz,
   provider_id text,
   last_error text,
+  document_cc text,
+  document_snapshot jsonb check (document_snapshot is null or jsonb_typeof(document_snapshot)='array'),
   dedup_key text unique,
   attempts integer not null default 0,
   created_at timestamptz not null default now()
@@ -367,7 +410,10 @@ begin
     end if;
     return result;
   end if;
-  if exists (select 1 from public.app_payments where record_id = p_record and purpose = p_purpose and status in ('paid','issue')) then
+  if row_data.kind='invoice' and p_amount > row_data.amount_cents-coalesce((row_data.data->>'paid_cents')::integer,0) then
+    raise exception 'PAYMENT: Refresh the invoice balance before paying.';
+  end if;
+  if exists (select 1 from public.app_payments where record_id = p_record and purpose = p_purpose and status = 'issue') then
     raise exception 'PAYMENT: This charge has already been collected or needs reconciliation.';
   end if;
   insert into public.app_payments (record_id,purpose,amount,currency,period,target_status)
@@ -389,7 +435,7 @@ begin
     on conflict do nothing;
   if not found then return 'duplicate'; end if;
   select * into pay from public.app_payments where id = p_payment;
-  if pay.id is null then return 'unlinked'; end if;
+  if pay.id is null or pay.tender <> 'stripe' then return 'unlinked'; end if;
   -- Payment creation follows the same record-then-payment lock order.
   select * into item from public.app_records where id = pay.record_id for update;
   select * into pay from public.app_payments where id = p_payment for update;
@@ -399,6 +445,7 @@ begin
       status = case when p_amount = amount then 'refunded' else status end where id = pay.id;
     select coalesce(sum(amount-refunded),0)::integer into paid_total from public.app_payments
       where record_id = item.id and status in ('paid','refunded');
+    paid_total:=paid_total+public.app_home_invoice_credit(item.id);
     update public.app_records set data = data || jsonb_build_object('paid_cents',paid_total,
       'payment_status',case when paid_total = 0 then 'refunded' else 'partial' end),
       version=version+1,updated_at=now() where id=item.id;
@@ -448,7 +495,8 @@ begin
   update public.app_payments set status='paid',provider_intent=p_intent,provider_subscription=p_subscription,
     paid_at=now() where id=pay.id;
   select coalesce(sum(amount-refunded),0)::integer into paid_total from public.app_payments
-    where record_id = item.id and status='paid';
+    where record_id = item.id and status in ('paid','refunded');
+  paid_total:=paid_total+public.app_home_invoice_credit(item.id);
   update public.app_records set
     status=coalesce(pay.target_status,status),
     hold_until=case when pay.target_status in ('confirmed','reserved') then null else hold_until end,
@@ -483,3 +531,409 @@ grant execute on function public.app_save_record(uuid,jsonb,uuid[],integer,uuid,
   public.app_begin_payment(uuid,integer,text,integer,text,text),
   public.app_apply_payment(text,uuid,text,integer,text,text,text,text,bigint),
   public.app_claim_messages(integer) to service_role;
+
+create function public.app_record_offline_payment(
+  p_actor uuid,p_record uuid,p_key uuid,p_amount integer,p_tender text,p_note text,
+  p_received timestamptz,p_purpose text,p_target text
+) returns public.app_records language plpgsql set search_path = public, pg_catalog as $$
+declare
+  item public.app_records;
+  prior public.app_payments;
+  paid_total integer;
+  applied integer;
+  extra integer;
+begin
+  select * into item from public.app_records where id=p_record for update;
+  if item.id is null then raise exception 'PAYMENT: This billing record is unavailable.'; end if;
+  select * into prior from public.app_payments where id=p_key;
+  if prior.id is not null then
+    if prior.record_id<>p_record or (prior.amount+coalesce((select amount from public.app_home_credits where source_payment=prior.id),0))<>p_amount or prior.tender<>p_tender or prior.reference is distinct from p_note
+      or prior.paid_at is distinct from p_received then
+      raise exception 'PAYMENT: This payment request has already been used.';
+    end if;
+    return item;
+  end if;
+  if not exists (select 1 from public.app_profiles where id=p_actor and active and role in ('owner','manager')) then
+    raise exception 'PAYMENT: A manager is needed to record offline payments.';
+  end if;
+  if item.kind not in ('invoice','pass','reservation','sale') or item.status not in ('open','overdue','pending','confirmed')
+      or item.hold_until <= clock_timestamp() then
+    raise exception 'PAYMENT: This record does not currently accept payment.';
+  end if;
+  if p_tender not in ('cash','check','bank','other') or p_amount is null or p_amount<=0 then
+    raise exception 'PAYMENT: Enter a positive amount and choose a tender.';
+  end if;
+  if exists (select 1 from public.app_payments where record_id=item.id and status in ('open','issue')) then
+    raise exception 'PAYMENT: Finish or expire the active online checkout before recording an offline payment.';
+  end if;
+  select coalesce(sum(amount-refunded),0)::integer into paid_total from public.app_payments
+    where record_id=item.id and status in ('paid','refunded');
+  paid_total:=paid_total+public.app_home_invoice_credit(item.id);
+  applied:=least(p_amount,item.amount_cents-paid_total);
+  extra:=p_amount-applied;
+  if applied<=0 or (extra>0 and (item.kind<>'invoice' or item.customer_id is null)) then
+    raise exception 'PAYMENT: This receipt exceeds the remaining balance.';
+  end if;
+  insert into public.app_payments (id,record_id,purpose,amount,currency,status,tender,reference,paid_at,recorded_by)
+    values(p_key,item.id,p_purpose,applied,'usd','paid',p_tender,p_note,p_received,p_actor);
+  if extra>0 then
+    insert into public.app_home_credits(id,customer_id,source_payment,amount,tender,notes,recorded_at,recorded_by)
+      values(gen_random_uuid(),item.customer_id,p_key,extra,p_tender,'Overpayment · '||coalesce(p_note,''),p_received,p_actor);
+  end if;
+  paid_total := paid_total + applied;
+  update public.app_records set
+    status = case when paid_total>=item.amount_cents then coalesce(p_target,status) else status end,
+    hold_until = case when paid_total>=item.amount_cents and p_target in ('confirmed','reserved') then null else hold_until end,
+    data=data || jsonb_build_object('paid_cents',paid_total,'payment_status',
+      case when paid_total>=item.amount_cents then 'paid' else 'partial' end),
+    version=version+1,updated_at=now() where id=item.id returning * into item;
+  if paid_total>=item.amount_cents and p_target in ('confirmed','reserved') then
+    update public.app_allocations set expires_at=null where record_id=item.id;
+  end if;
+  insert into public.app_events(record_id,actor_id,type,detail) values(item.id,p_actor,'offline_payment_received',
+    jsonb_build_object('payment',p_key,'amount',p_amount,'tender',p_tender,'received_at',p_received));
+  return item;
+end;
+$$;
+
+create function public.app_reverse_offline_payment(p_actor uuid,p_record uuid,p_payment uuid,p_reason text)
+returns public.app_records language plpgsql set search_path = public, pg_catalog as $$
+declare
+  item public.app_records;
+  payment public.app_payments;
+  paid_total integer;
+begin
+  if not exists (select 1 from public.app_profiles where id=p_actor and active and role in ('owner','manager')) then
+    raise exception 'PAYMENT: A manager is needed to reverse offline payments.';
+  end if;
+  select * into item from public.app_records where id=p_record for update;
+  select * into payment from public.app_payments where id=p_payment and record_id=p_record for update;
+  if item.id is null or payment.id is null or payment.tender='stripe' then
+    raise exception 'PAYMENT: This offline receipt is unavailable.';
+  end if;
+  if payment.status='refunded' then return item; end if;
+  if exists (select 1 from public.app_payments where record_id=item.id and status in ('open','issue')) then
+    raise exception 'PAYMENT: Finish or expire the active online checkout before reversing an offline payment.';
+  end if;
+  perform id from public.app_home_credits where source_payment=payment.id for update;
+  if exists(select 1 from public.app_home_credit_allocations a
+    join public.app_home_credits c on c.id=a.credit_id where c.source_payment=payment.id and a.reversed_at is null) then
+    raise exception 'PAYMENT: Reverse applied overpayment credit before reversing this receipt.';
+  end if;
+  update public.app_home_credits set reversed_at=now() where source_payment=payment.id;
+  update public.app_payments set status='refunded',refunded=amount where id=payment.id;
+  select coalesce(sum(amount-refunded),0)::integer into paid_total from public.app_payments
+    where record_id=item.id and status in ('paid','refunded');
+  paid_total:=paid_total+public.app_home_invoice_credit(item.id);
+  update public.app_records set status=case when kind in ('invoice','sale') and status='paid' then 'open' else status end,
+    data=data || jsonb_build_object('paid_cents',paid_total,'payment_status',
+      case when paid_total=0 then 'unpaid' else 'partial' end),
+    version=version+1, updated_at=now() where id=item.id returning * into item;
+  insert into public.app_events(record_id,actor_id,type,detail) values(item.id,p_actor,'offline_payment_reversed',
+    jsonb_build_object('payment',p_payment,'amount',payment.amount,'reason',p_reason));
+  return item;
+end;
+$$;
+
+revoke all on function public.app_record_offline_payment(uuid,uuid,uuid,integer,text,text,timestamptz,text,text),
+  public.app_reverse_offline_payment(uuid,uuid,uuid,text) from public, anon, authenticated;
+grant execute on function public.app_record_offline_payment(uuid,uuid,uuid,integer,text,text,timestamptz,text,text),
+  public.app_reverse_offline_payment(uuid,uuid,uuid,text) to service_role;
+
+create table public.app_document_sequence (
+  kind text primary key check (kind in ('job','invoice')),
+  last_number bigint not null default 0 check (last_number>=0)
+);
+insert into public.app_document_sequence(kind) values ('job'),('invoice');
+alter table public.app_document_sequence enable row level security;
+revoke all on public.app_document_sequence from public, anon, authenticated;
+grant all on public.app_document_sequence to service_role;
+create unique index app_document_number on public.app_records(kind,(data->>'document_number'))
+  where kind in ('job','invoice');
+create function public.app_set_document_number()
+returns trigger language plpgsql set search_path = public, pg_catalog as $$
+declare
+  document_prefix text;
+  next_number bigint;
+  defaults jsonb;
+begin
+  if new.kind not in ('job','invoice','estimate') then return new; end if;
+  if tg_op = 'UPDATE' then
+    if old.data ? 'document_number' then
+      new.data := new.data || jsonb_build_object('document_number',old.data->>'document_number');
+    end if;
+    return new;
+  end if;
+  select data into defaults from public.app_records where kind='document_settings' and status='active'
+    order by created_at desc,id desc limit 1;
+  if new.kind in ('job','invoice') then
+    update public.app_document_sequence set last_number=last_number+1 where kind=new.kind
+      returning last_number into next_number;
+    document_prefix := upper(regexp_replace(coalesce(defaults->>(new.kind||'_prefix'),''),'[^A-Za-z0-9]','','g'));
+    document_prefix := coalesce(nullif(left(document_prefix,10),''),case when new.kind='job' then 'JOB' else 'INV' end);
+    new.data := new.data || jsonb_build_object('document_number',document_prefix||'-'||next_number::text);
+  end if;
+  if new.kind in ('estimate','invoice') then
+    new.data := new.data || jsonb_strip_nulls(jsonb_build_object('document_footer',defaults->>'footer',
+      'document_terms',defaults->>'payment_terms','document_cc',defaults->>'cc'));
+    new.data := new.data || jsonb_strip_nulls(jsonb_build_object('document_logo',nullif(defaults->>'logo_url',''),
+      'document_sender',nullif(defaults->>'sender_name','')));
+  end if;
+  return new;
+end;
+$$;
+create trigger app_number_home_document before insert or update on public.app_records
+  for each row execute function public.app_set_document_number();
+
+create function public.app_operator_search(p_actor uuid,p_term text,p_kinds text[])
+returns setof public.app_records language sql stable set search_path=public,pg_catalog as $$
+  select item.*
+  from public.app_records item
+  join public.app_profiles actor on actor.id=p_actor and actor.active and actor.role in ('owner','manager','staff')
+  where (actor.role<>'staff' or actor.location_id is null or item.location_id=actor.location_id or item.id=actor.location_id)
+    and item.kind=any(p_kinds) and length(trim(p_term)) between 2 and 100
+    and (strpos(lower(concat_ws(' ',item.title,item.data->>'company',item.data->>'document_number',
+           item.data->>'address',item.data->>'email',item.data->>'code')),lower(trim(p_term)))>0
+      or (length(regexp_replace(p_term,'[^0-9]','','g'))>=4
+        and strpos(regexp_replace(coalesce(item.data->>'phone',''),'[^0-9]','','g'),regexp_replace(p_term,'[^0-9]','','g'))>0))
+  order by (lower(item.title)=lower(trim(p_term))) desc,item.updated_at desc
+  limit 60;
+$$;
+revoke all on function public.app_operator_search(uuid,text,text[]) from public,anon,authenticated;
+grant execute on function public.app_operator_search(uuid,text,text[]) to service_role;
+
+create table public.app_job_time (
+  id uuid primary key, job_id uuid not null references public.app_records(id),
+  person_id uuid not null references public.app_profiles(id),
+  started_at timestamptz not null, ended_at timestamptz, note text,
+  check(ended_at is null or ended_at>started_at)
+);
+create unique index app_job_time_running on public.app_job_time(person_id) where ended_at is null;
+create index app_job_time_job on public.app_job_time(job_id,started_at desc);
+alter table public.app_job_time enable row level security;
+revoke all on public.app_job_time from public,anon,authenticated;
+grant all on public.app_job_time to service_role;
+
+create function public.app_log_job_time(p_job uuid,p_actor uuid,p_action text,p_request uuid,p_person uuid,
+  p_start timestamptz,p_end timestamptz,p_note text) returns public.app_job_time
+language plpgsql set search_path=public,pg_catalog as $$
+declare
+  job public.app_records;
+  actor public.app_profiles;
+  result public.app_job_time;
+begin
+  select * into job from public.app_records where id=p_job and kind='job' for update;
+  select * into actor from public.app_profiles where id=p_actor and active;
+  if job.id is null or actor.id is null or actor.role='technician' and job.assignee_id is distinct from actor.id or
+      actor.role not in ('owner','manager','staff','technician') then raise exception 'SCHEDULE: This job is unavailable.'; end if;
+  perform pg_advisory_xact_lock(hashtextextended(p_person::text,82));
+  if p_action='stop' then
+    select * into result from public.app_job_time where id=p_request and job_id=p_job and person_id=p_actor for update;
+    if result.id is null then raise exception 'SCHEDULE: You have no running timer on this job.'; end if;
+    if result.ended_at is not null then return result; end if;
+    update public.app_job_time set ended_at=greatest(clock_timestamp(),started_at+interval '1 second')
+      where id=result.id returning * into result;
+    return result;
+  end if;
+  select * into result from public.app_job_time where id=p_request;
+  if result.id is not null then
+    if result.job_id<>p_job or result.person_id<>p_person then raise exception 'SCHEDULE: This request has been used.'; end if;
+    return result;
+  end if;
+  if p_action='start' and p_actor=p_person and job.status in ('scheduled','in_progress') then
+    insert into public.app_job_time(id,job_id,person_id,started_at) values(p_request,p_job,p_actor,clock_timestamp()) returning * into result;
+  elsif p_action='manual' and actor.role<>'technician' and p_start is not null and p_end>p_start and
+    exists(select 1 from public.app_profiles where id=p_person and active and role<>'customer'
+      and (location_id is null or location_id=job.location_id)) then
+    if exists(select 1 from public.app_job_time where person_id=p_person and started_at<p_end and
+      coalesce(ended_at,'infinity'::timestamptz)>p_start) then
+      raise exception 'SCHEDULE: This entry overlaps the worker’s logged time.';
+    end if;
+    insert into public.app_job_time(id,job_id,person_id,started_at,ended_at,note)
+      values(p_request,p_job,p_person,p_start,p_end,p_note) returning * into result;
+  else raise exception 'SCHEDULE: Check the job or manual labor times.'; end if;
+  return result;
+end;
+$$;
+revoke all on function public.app_log_job_time(uuid,uuid,text,uuid,uuid,timestamptz,timestamptz,text) from public,anon,authenticated;
+grant execute on function public.app_log_job_time(uuid,uuid,text,uuid,uuid,timestamptz,timestamptz,text) to service_role;
+
+create table public.app_material_usage (
+  id uuid primary key,job_id uuid not null references public.app_records(id),
+  part_id uuid not null references public.app_records(id),part_name text not null,
+  quantity integer not null check(quantity>0),unit_cost integer not null check(unit_cost>=0),
+  created_at timestamptz not null default now(),reversed_at timestamptz
+);
+alter table public.app_material_usage enable row level security;
+revoke all on public.app_material_usage from public,anon,authenticated;
+grant all on public.app_material_usage to service_role;
+
+create function public.app_use_job_material(p_job uuid,p_actor uuid,p_request uuid,p_action text,p_part uuid,p_quantity integer,p_note text)
+returns public.app_material_usage language plpgsql set search_path=public,pg_catalog as $$
+declare
+  job public.app_records;
+  part public.app_records;
+  result public.app_material_usage;
+  current_stock integer;
+begin
+  select * into job from public.app_records where id=p_job and kind='job' for update;
+  if job.id is null then raise exception 'SCHEDULE: The job is unavailable.'; end if;
+  select * into result from public.app_material_usage where id=p_request for update;
+  if result.id is not null and result.job_id<>job.id then raise exception 'SCHEDULE: This usage request has already been used.'; end if;
+  if p_action='reverse' then
+    if result.id is null then raise exception 'SCHEDULE: The material usage does not exist.'; end if;
+    if result.reversed_at is not null then return result; end if;
+    update public.app_records set data=jsonb_set(data,'{on_hand}',to_jsonb(coalesce((data->>'on_hand')::integer,0)+result.quantity)),
+      version=version+1,updated_at=now() where id=result.part_id;
+    update public.app_material_usage set reversed_at=now() where id=result.id returning * into result;
+    insert into public.app_events(record_id,actor_id,type,detail) values(job.id,p_actor,'material_returned',
+      jsonb_build_object('part',result.part_id,'quantity',result.quantity,'reason',p_note));
+    return result;
+  end if;
+  if result.id is not null then return result; end if;
+  select * into part from public.app_records where id=p_part and kind='part' and status='active' for update;
+  current_stock:=coalesce((part.data->>'on_hand')::integer,0);
+  if job.status in ('completed','archived','cancelled') or part.id is null or
+      part.location_id is not null and part.location_id is distinct from job.location_id or
+      p_quantity is null or p_quantity<=0 or p_quantity>current_stock then
+    raise exception 'CAPACITY: The requested stock is unavailable for this job.';
+  end if;
+  update public.app_records set data=jsonb_set(data,'{on_hand}',to_jsonb(current_stock-p_quantity)),
+    version=version+1,updated_at=now() where id=part.id;
+  insert into public.app_material_usage(id,job_id,part_id,part_name,quantity,unit_cost)
+    values(p_request,p_job,part.id,part.title,p_quantity,coalesce((part.data->>'cost')::integer,0)) returning * into result;
+  insert into public.app_events(record_id,actor_id,type,detail) values(job.id,p_actor,'material_issued',
+    jsonb_build_object('part',part.id,'quantity',p_quantity));
+  return result;
+end;
+$$;
+revoke all on function public.app_use_job_material(uuid,uuid,uuid,text,uuid,integer,text) from public,anon,authenticated;
+grant execute on function public.app_use_job_material(uuid,uuid,uuid,text,uuid,integer,text) to service_role;
+
+create table public.app_message_attempts (
+  message_id uuid not null references public.app_messages(id) on delete cascade,
+  attempt integer not null check (attempt>0),
+  status text not null,
+  error text,
+  created_at timestamptz not null default now(),
+  primary key (message_id,attempt)
+);
+alter table public.app_message_attempts enable row level security;
+revoke all on public.app_message_attempts from anon,authenticated;
+grant select,insert,update on public.app_message_attempts to service_role;
+create function public.app_log_document_delivery()
+returns trigger language plpgsql set search_path=public,pg_catalog as $$
+begin
+  if new.status is distinct from old.status and new.document_snapshot is not null and new.attempts>0 then
+    insert into public.app_message_attempts(message_id,attempt,status,error)
+    values(new.id,new.attempts,new.status,new.last_error)
+    on conflict(message_id,attempt) do update set status=excluded.status,error=excluded.error;
+  end if;
+  return new;
+end;
+$$;
+create trigger app_log_document_delivery after update on public.app_messages
+  for each row execute function public.app_log_document_delivery();
+
+create function public.app_change_home_credit(p_actor uuid,p_invoice uuid,p_reference uuid,p_key uuid,
+  p_action text,p_amount integer,p_reason text)
+returns public.app_records language plpgsql set search_path=public,pg_catalog as $$
+declare item public.app_records; credit public.app_home_credits;
+  entry public.app_home_credit_allocations; total integer; used integer;
+begin
+  if not exists(select 1 from public.app_profiles where id=p_actor and active and role in ('owner','manager')) then
+    raise exception 'PAYMENT: This action requires a manager.';
+  end if;
+  if p_action='apply' then
+    select * into credit from public.app_home_credits where id=p_reference for update;
+  elsif p_action='reverse' then
+    select * into entry from public.app_home_credit_allocations where id=p_reference and invoice_id=p_invoice;
+    select * into credit from public.app_home_credits where id=entry.credit_id for update;
+  else raise exception 'PAYMENT: Choose a credit action.';
+  end if;
+  select * into item from public.app_records where id=p_invoice and kind='invoice' for update;
+  if item.id is null or credit.id is null or credit.customer_id is distinct from item.customer_id or exists (
+    select 1 from public.app_payments where id=credit.source_payment and record_id=item.id
+  ) then
+    raise exception 'PAYMENT: Choose a credit belonging to the invoice customer.';
+  end if;
+  if p_action='apply' then
+    select * into entry from public.app_home_credit_allocations where id=p_key;
+    if entry.id is not null then
+      if entry.credit_id=credit.id and entry.invoice_id=item.id and entry.amount=p_amount then return item; end if;
+      raise exception 'PAYMENT: This request key is already in use.';
+    end if;
+  elsif (select reversed_at from public.app_home_credit_allocations where id=entry.id) is not null then
+    return item;
+  end if;
+  if item.status not in ('open','overdue','paid') or credit.reversed_at is not null or exists(
+    select 1 from public.app_payments where record_id=item.id and status in ('open','issue')
+  ) then raise exception 'PAYMENT: Resolve the invoice or active checkout before adjusting credit.';
+  end if;
+  select coalesce(sum(amount-refunded),0)::integer into total from public.app_payments
+    where record_id=item.id and status in ('paid','refunded');
+  if p_action='apply' then
+    select coalesce(sum(amount),0)::integer into used from public.app_home_credit_allocations
+      where credit_id=credit.id and reversed_at is null;
+    if p_amount<=0 or p_amount>credit.amount-used or p_amount>item.amount_cents-total-public.app_home_invoice_credit(item.id) then
+      raise exception 'PAYMENT: This amount exceeds available credit or the invoice balance.';
+    end if;
+    insert into public.app_home_credit_allocations(id,credit_id,invoice_id,amount,applied_by)
+      values(p_key,credit.id,item.id,p_amount,p_actor);
+    insert into public.app_events(record_id,actor_id,type,detail) values(item.id,p_actor,'credit_applied',
+      jsonb_build_object('allocation',p_key,'amount',p_amount));
+  else
+    if length(trim(p_reason)) not between 2 and 400 then raise exception 'PAYMENT: Enter a reversal reason.'; end if;
+    update public.app_home_credit_allocations set reversed_at=now(),reversal_reason=p_reason,reversed_by=p_actor where id=entry.id;
+    insert into public.app_events(record_id,actor_id,type,detail) values(item.id,p_actor,'credit_reversed',
+      jsonb_build_object('allocation',entry.id,'amount',entry.amount,'reason',p_reason));
+  end if;
+  total:=total+public.app_home_invoice_credit(item.id);
+  update public.app_records set
+    status=case when total>=item.amount_cents then 'paid' when status='paid' then 'open' else status end,
+    data=data||jsonb_build_object('paid_cents',total,'payment_status',
+      case when total>=item.amount_cents then 'paid' when total=0 then 'unpaid' else 'partial' end),
+    version=version+1,updated_at=now() where id=item.id returning * into item;
+  return item;
+end;
+$$;
+revoke all on function public.app_change_home_credit(uuid,uuid,uuid,uuid,text,integer,text) from public,anon,authenticated;
+grant execute on function public.app_change_home_credit(uuid,uuid,uuid,uuid,text,integer,text) to service_role;
+
+create unique index app_home_status_labels on public.app_records((data->>'target'),(data->>'stage'))
+  where kind='status_label' and status='active';
+
+create function public.app_link_home_job_site(p_actor uuid,p_job uuid,p_version integer)
+returns public.app_records language plpgsql set search_path=public,pg_catalog as $$
+declare visit public.app_records; site public.app_records; addr text;
+begin
+  select * into visit from public.app_records where id=p_job and kind='job' for update;
+  if visit.id is null or not exists(select 1 from public.app_profiles p where p.id=p_actor and p.active and
+    (p.role in ('owner','manager') or p.role='staff' and (p.location_id is null or p.location_id=visit.location_id))) then
+    raise exception 'SCHEDULE: This job is unavailable.';
+  end if;
+  if length(coalesce(visit.data->>'site',''))>0 then return visit;end if;
+  addr:=nullif(trim(visit.data->>'address'),'');
+  if visit.version<>p_version then raise exception 'STALE: Reload the job before linking its site.';end if;
+  if addr is null or visit.customer_id is null then raise exception 'SCHEDULE: Add a customer and a visit address.';end if;
+  perform pg_advisory_xact_lock(hashtextextended(visit.customer_id::text,83));
+  select * into site from public.app_records r where r.kind='site' and r.status='active' and r.customer_id=visit.customer_id
+    and r.location_id is not distinct from visit.location_id and lower(trim(r.data->>'address'))=lower(addr)
+    order by r.created_at limit 1;
+  if site.id is null then
+    insert into public.app_records(kind,title,status,data,customer_id,location_id)
+      values('site',left(regexp_replace(addr,'[[:space:]]+',' ','g'),180),'active',jsonb_build_object(
+        'address',addr,'customer',visit.customer_id,'location',visit.location_id,'source_job',visit.id),
+        visit.customer_id,visit.location_id) returning * into site;
+    insert into public.app_events(record_id,actor_id,type,detail) values(site.id,p_actor,'created',
+      jsonb_build_object('origin','job_address'));
+  end if;
+  update public.app_records set data=data||jsonb_build_object('site',site.id),version=version+1,updated_at=now()
+    where id=visit.id returning * into visit;
+  insert into public.app_events(record_id,actor_id,type,detail) values(visit.id,p_actor,'service_site_linked',
+    jsonb_build_object('site',site.id));
+  return visit;
+end;
+$$;
+revoke all on function public.app_link_home_job_site(uuid,uuid,integer) from public,anon,authenticated;
+grant execute on function public.app_link_home_job_site(uuid,uuid,integer) to service_role;

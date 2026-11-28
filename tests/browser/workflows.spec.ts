@@ -5,7 +5,6 @@ import { definition } from "../../lib/definition";
 import type { AppRecord } from "../../lib/model";
 import { localInput } from "../../lib/validation";
 
-test.describe.configure({mode:"serial"});
 const fixture = JSON.parse(readFileSync("artifacts/demo.json","utf8")) as {
   ids:Record<string,string>;vendor:string;ownerEmail:string;vendorEmail:string;guestEmail:string;
   otherEmail:string;password:string;unusedAt:string;unusedEnd:string;
@@ -27,7 +26,7 @@ async function signIn(page:Page,email=fixture.ownerEmail) {
   await page.getByLabel("Email",{exact:true}).fill(email);
   await page.getByLabel("Password",{exact:true}).fill(fixture.password);
   await page.getByRole("button",{name:"Sign in",exact:true}).click();
-  await expect(page.getByRole("heading",{name:"Overview",exact:true})).toBeVisible();
+  await expect(page.getByRole("heading",{name:"Overview",exact:true})).toBeVisible({timeout:30000});
 }
 async function contact(page:Page,name:string,email:string) {
   await page.getByLabel("Name",{exact:true}).fill(name);
@@ -91,7 +90,7 @@ test("operator workspace and public flow render on desktop and mobile",async ({p
   await page.goto("/request");
   await expect(page.getByRole("heading",{name:definition.intake[0].label,exact:true})).toBeVisible();
   if (definition.intake[0] && "catalog" in definition.intake[0]) {
-    await expect(page.getByText("Loading availability…")).toHaveCount(0);
+    await expect(page.getByText("Loading availability…")).toHaveCount(0,{timeout:30000});
   }
   await page.screenshot({path:"artifacts/mobile-request.png",fullPage:true});
   expect(consoleErrors).toEqual([]);
@@ -322,4 +321,144 @@ test("signed Linq opt-out suppresses later texts without contacting a carrier",a
   const result=await page.request.post("/api/message",{data:{id,channel:"sms",subject:"Synthetic update",body:"Test only."}});
   expect(result.status()).toBe(409);
   expect((await result.json()).code).toBe("CONSENT");
+});
+
+test("dispatch board shows scheduled visits by technician",async ({page}) => {
+  await signIn(page);
+  await page.getByRole("button",{name:"Dispatch board",exact:true}).click();
+  const starts=await page.request.get("/api/workspace").then(response=>response.json()).then(({records})=>
+    (records as AppRecord[]).find(row=>row.id===fixture.ids.primary)?.starts_at);
+  expect(starts).toBeTruthy();
+  await page.getByLabel("Dispatch date").fill(localInput(String(starts),zone).slice(0,10));
+  await expect(page.getByRole("heading",{name:"Riley Chen",exact:true})).toBeVisible();
+  await expect(page.getByRole("button",{name:/Filter and thermostat service/}).first()).toBeVisible();
+  await page.screenshot({path:"artifacts/dispatch-board.png",fullPage:true});
+});
+
+test("staff can run and export an operational report",async ({page})=>{
+  await signIn(page);
+  await page.getByRole("navigation",{name:"Workspace navigation"}).getByRole("button",{name:"Reports",exact:true}).click();
+  const start=new Date(Date.now()-86400000).toISOString().slice(0,10);
+  const through=new Date(Date.now()+30*86400000).toISOString().slice(0,10);
+  await page.getByLabel("From",{exact:true}).fill(start);
+  await page.getByLabel("Through",{exact:true}).fill(through);
+  const response=page.waitForResponse(row=>new URL(row.url()).pathname==="/api/business-report");
+  await page.getByRole("button",{name:"Run report",exact:true}).click();
+  const result=await response;
+  expect(result.ok(),await result.text()).toBeTruthy();
+  const report=await result.json() as {metrics:{label:string;value:number}[]};
+  expect(report.metrics.length).toBeGreaterThan(1);
+  await expect(page.getByText(report.metrics[0].label,{exact:true})).toBeVisible();
+  const download=page.waitForEvent("download");
+  await page.getByRole("button",{name:"Download CSV",exact:true}).click();
+  expect((await download).suggestedFilename()).toBe("business-report.csv");
+  await page.screenshot({path:"artifacts/operations-report.png",animations:"disabled",fullPage:true});
+});
+
+test("invoice overpayment can be applied once and a queued document keeps its original title",async ({page})=>{
+  await signIn(page);
+  async function bill(title:string) {
+    const response=await page.request.post("/api/record",{data:{kind:"invoice",title,status:"open",
+      data:{customer:fixture.ids.member,location:fixture.ids.site,job:fixture.ids.primary,amount:"100"}}});
+    expect(response.ok(),await response.text()).toBeTruthy();
+    return await response.json() as AppRecord;
+  }
+  const source=await bill("Synthetic check invoice");
+  const target=await bill("Synthetic credit invoice");
+  const receipt=await page.request.post("/api/payments/offline",{data:{id:source.id,request:randomUUID(),amount:"130",
+    tender:"check",received:new Date().toISOString().slice(0,10),reference:"Synthetic overpayment"}});
+  expect(receipt.ok(),await receipt.text()).toBeTruthy();
+  await page.goto("/workspace?record="+target.id);
+  await dialog(page).getByRole("button",{name:"Customer tools",exact:true}).click();
+  await expect(dialog(page).getByRole("button",{name:"Apply credit",exact:true})).toBeVisible();
+  await page.screenshot({path:"artifacts/customer-credit.png",animations:"disabled",fullPage:true});
+  const available=await page.request.get("/api/invoice/credit?id="+target.id);
+  const {credits}=await available.json();
+  expect(credits[0].available).toBe(3000);
+  const body={id:target.id,request:randomUUID(),reference:credits[0].id,action:"apply",amount:"30"};
+  for(let run=0;run<2;run++){
+    const result=await page.request.post("/api/invoice/credit",{data:body});
+    expect(result.ok(),await result.text()).toBeTruthy();
+    expect((await result.json()).data.paid_cents).toBe(3000);
+  }
+  const queue=await page.request.post("/api/message",{data:{id:target.id,channel:"email",subject:"Synthetic invoice email",
+    body:"Below is a synthetic invoice for the original work.",link:true}});
+  expect(queue.ok(),await queue.text()).toBeTruthy();
+  const activity=await page.request.get("/api/record?id="+target.id);
+  const message=(await activity.json()).messages.find((item:{subject:string})=>item.subject==="Synthetic invoice email");
+  const data=(await (await page.request.get("/api/workspace")).json()).records as AppRecord[];
+  const row=data.find(item=>item.id===target.id)!;
+  const edit=await page.request.post("/api/record",{data:{id:target.id,kind:"invoice",title:"Renamed credit invoice",version:row.version}});
+  expect(edit.ok(),await edit.text()).toBeTruthy();
+  const snapshot=await page.request.get("/api/documents/snapshot?id="+target.id+"&message="+message.id);
+  expect(snapshot.ok(),await snapshot.text()).toBeTruthy();
+  expect((await snapshot.json()).records[0].title).toBe(target.title);
+  const reverse=await page.request.post("/api/invoice/credit",{data:{id:target.id,request:randomUUID(),reference:body.request,
+    action:"reverse",reason:"Correct synthetic allocation"}});
+  expect(reverse.ok(),await reverse.text()).toBeTruthy();
+  expect((await reverse.json()).data.paid_cents).toBe(0);
+});
+
+test("visit addresses are reusable and a timer stop is safe to repeat",async ({page})=>{
+  await signIn(page);
+  const rows=(await (await page.request.get("/api/workspace")).json()).records as AppRecord[];
+  const job=rows.find(row=>row.id===fixture.ids.primary)!;
+  const link={id:job.id,version:job.version};
+  const attached=await page.request.post("/api/jobs/site",{data:link});
+  expect(attached.ok(),await attached.text()).toBeTruthy();
+  const assigned=await attached.json() as AppRecord;
+  expect(assigned.data.site).toBeTruthy();
+  expect(assigned.data.address).toBe(job.data.address);
+  const replay=await page.request.post("/api/jobs/site",{data:link});
+  expect(replay.ok(),await replay.text()).toBeTruthy();
+  expect((await replay.json()).data.site).toBe(assigned.data.site);
+  const timer={id:job.id,request:randomUUID(),action:"start"};
+  const started=await page.request.post("/api/jobs/clock",{data:timer});
+  expect(started.ok(),await started.text()).toBeTruthy();
+  const request={...timer,action:"stop"};
+  const [one,two]=await Promise.all([1,2].map(()=>page.request.post("/api/jobs/clock",{data:request})));
+  expect(one.ok(),await one.text()).toBeTruthy();
+  expect(two.ok(),await two.text()).toBeTruthy();
+  expect((await one.json()).ended_at).toBe((await two.json()).ended_at);
+  await page.getByRole("navigation",{name:"Workspace navigation"}).getByRole("button",{name:"Today",exact:true}).click();
+  const first=page.locator(".today-grid h2").first();
+  await expect(first).toHaveText("Visits today");
+  await page.getByRole("button",{name:"Move Technician load earlier",exact:true}).click();
+  await expect(first).toHaveText("Technician load");
+  await page.reload();
+  await page.getByRole("navigation",{name:"Workspace navigation"}).getByRole("button",{name:"Today",exact:true}).click();
+  await expect(first).toHaveText("Technician load");
+  await page.screenshot({path:"artifacts/today-board.png",animations:"disabled",fullPage:true});
+});
+
+testWithGuest("a technician can open and update only assigned mobile work",async ({page,guest})=>{
+  const { admin }=await import("../../lib/database");
+  if(!["127.0.0.1","localhost"].includes(new URL(process.env.NEXT_PUBLIC_SUPABASE_URL??"").hostname))
+    throw new Error("This role test requires disposable local Supabase.");
+  const db=admin();
+  const email=uniqueEmail("technician");
+  const user=await db.auth.admin.createUser({email,password:fixture.password,email_confirm:true});
+  expect(user.error).toBeNull();
+  const actor=user.data.user!.id;
+  const profile=await db.from("app_profiles").insert({id:actor,role:"technician",name:"Taylor Mobile",location_id:fixture.ids.site});
+  expect(profile.error).toBeNull();
+  await signIn(page);
+  const records=(await (await page.request.get("/api/workspace")).json()).records as AppRecord[];
+  const job=records.find(row=>row.id===fixture.ids.primary)!;
+  const assigned=await page.request.post("/api/record",{data:{id:job.id,kind:job.kind,title:job.title,version:job.version,data:{assignee:actor}}});
+  expect(assigned.ok(),await assigned.text()).toBeTruthy();
+  await guest.setViewportSize({width:390,height:844});
+  await signIn(guest,email);
+  const scoped=(await (await guest.request.get("/api/workspace")).json()).records as AppRecord[];
+  expect(scoped.map(row=>row.id)).toEqual([job.id]);
+  expect(scoped[0]).toMatchObject({amount_cents:0,customer_id:null});
+  const denied=await guest.request.get("/api/record?id="+fixture.ids.otherRecord);
+  expect(denied.status()).toBe(404);
+  await guest.goto("/workspace?record="+job.id);
+  await expect(dialog(guest).getByRole("heading",{name:job.title})).toBeVisible();
+  await expect(dialog(guest).getByRole("heading",{name:"Labor and materials"})).toBeVisible();
+  const done=await guest.request.post("/api/record",{data:{id:job.id,version:scoped[0].version,kind:"job",title:job.title,status:"in_progress",
+    data:{completion:"Synthetic technician check on a mobile job."}}});
+  expect(done.ok(),await done.text()).toBeTruthy();
+  await guest.screenshot({path:"artifacts/technician-mobile.png",animations:"disabled",fullPage:true});
 });

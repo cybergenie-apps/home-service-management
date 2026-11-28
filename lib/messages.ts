@@ -1,3 +1,4 @@
+import { collectDocument } from "./document-snapshot";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { admin, appOrigin, integrationsMode, must } from "./database";
@@ -28,6 +29,8 @@ export async function queueMessage(
     const blocked = must(await db.from("app_sms_opt_out").select("phone").eq("phone",phone).maybeSingle());
     if (blocked) throw new AppError("This number opted out of SMS.",409,"CONSENT");
   }
+  const snapshot=input.channel==="email"?await collectDocument(row):null;
+  const cc=snapshot?stringValue(row.data.document_cc):"";
   let body = input.body;
   if (input.link) {
     const token = newToken();
@@ -37,7 +40,8 @@ export async function queueMessage(
   }
   if (input.channel === "sms") body += "\nReply STOP to opt out.";
   const fields = {record_id:row.id,channel:input.channel,recipient,subject:input.subject,body:body.slice(0,4000),
-    due_at:input.due ?? new Date().toISOString(),dedup_key:input.dedup ?? null};
+    due_at:input.due ?? new Date().toISOString(),dedup_key:input.dedup ?? null,
+    document_snapshot:snapshot,document_cc:z.email().safeParse(cc).success && cc!==recipient?cc:null};
   if (input.dedup) must(await db.from("app_messages").upsert(fields,{onConflict:"dedup_key",ignoreDuplicates:true}));
   else must(await db.from("app_messages").insert(fields));
   return {status:"queued"};
@@ -48,9 +52,15 @@ export async function queueUpdate(row:AppRecord,reason:string) {
   const db = admin();
   const contact = await recordById(db,row.customer_id);
   if (!contact.data.email) return;
+  const arrivalFrom=stringValue(row.data.arrival_from);
+  const arrivalTo=stringValue(row.data.arrival_to);
+  const zone=stringValue(row.data.timezone)||"America/Los_Angeles";
+  const date=new Intl.DateTimeFormat("en-US",{dateStyle:"medium",timeStyle:"short",timeZone:zone});
+  const arrival=row.kind==="job"&&row.status==="scheduled"&&arrivalFrom&&arrivalTo?
+    " Your arrival window is "+date.format(new Date(arrivalFrom))+" to "+date.format(new Date(arrivalTo))+".":"";
   await queueMessage(row,{
     channel:"email",subject:definition.title + " update",
-    body:row.title + " is now " + labelFor(row.status).toLowerCase() + ".",link:true,
+    body:row.title + " is now " + labelFor(row.status).toLowerCase() + "."+arrival,link:true,
     dedup:"status:"+row.id+":"+row.version+":"+reason,
   });
 }
@@ -94,7 +104,8 @@ async function deliver(job:MessageRow) {
     if (!key || !from) throw new AppError("Configure Resend before sending email.",503,"CONFIG");
     const response = await fetch("https://api.resend.com/emails",{
       method:"POST",headers:{"Authorization":"Bearer "+key,"Content-Type":"application/json","Idempotency-Key":job.id},
-      body:JSON.stringify({from,to:[job.recipient],subject:job.subject,text:job.body}),
+      body:JSON.stringify({from,to:[job.recipient],subject:job.subject,text:job.body,
+        ...(job.document_cc?{cc:[job.document_cc]}:{})}),
       signal:AbortSignal.timeout(12000),
     });
     if (!response.ok) throw new AppError("Resend returned status " + response.status + ".",502,"PROVIDER");

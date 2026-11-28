@@ -72,3 +72,20 @@ test("required checklist steps remain distinct and only accept saved indexes", (
   assert.deepEqual(checkedSteps(["1","0","1"],2),["1","0"]);
   assert.throws(() => checkedSteps(["2"],2),/steps saved on this job/);
 });
+
+test("dispatch groups jobs by technician and customer history counts net paid amounts", async () => {
+  const {dispatchJobs,byTechnician,customerHistory} = await import("../lib/dispatch");
+  const examples:Partial<import("../lib/model").AppRecord>[] = [
+    {id:"new",kind:"job",status:"scheduled",customer_id:"c",starts_at:"2026-12-02T01:00:00Z",data:{technicians:["t"]}},
+    {id:"older",kind:"job",status:"completed",customer_id:"c",created_at:"2026-11-19T01:00:00Z",data:{}},
+    {id:"invoice",kind:"invoice",status:"paid",customer_id:"c",created_at:"2026-11-20T01:00:00Z",data:{paid_cents:4000}},
+  ];
+  const records = examples.map(row=>({
+    title:"Synthetic work",status:"active",customer_id:null,location_id:null,assignee_id:null,parent_id:null,
+    starts_at:null,ends_at:null,hold_until:null,amount_cents:0,version:1,
+    created_at:"2026-11-27T08:00:00Z",updated_at:"2026-11-27T08:00:00Z",...row,
+  })) as import("../lib/model").AppRecord[];
+  assert.deepEqual(byTechnician(dispatchJobs(records,"2026-12-01","America/Los_Angeles"),"t").map(row=>row.id),["new"]);
+  assert.equal(customerHistory(records,records[0]).visits,1);
+  assert.equal(customerHistory(records,records[0]).collected,4000);
+});
