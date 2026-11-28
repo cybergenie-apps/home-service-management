@@ -1,9 +1,11 @@
+import { changeWorkHours,exportWorkHours,workHours } from "@/lib/work-hours";
+import { jobHistory,jobHistoryRecord } from "@/lib/job-history";
 import { changeHomeCredit,listHomeCredits } from "@/lib/home-credit";
 import { readDocumentSnapshot } from "@/lib/document-snapshot";
 import { businessReport } from "@/lib/business-report";
 import { timingSafeEqual } from "node:crypto";
 import { z } from "zod";
-import { clockWork,fieldWork,recordJobMaterial } from "@/lib/field-work";
+import { changeFieldTask,clockWork,fieldWork,recordJobMaterial } from "@/lib/field-work";
 import { offlinePayment, reverseOfflinePayment } from "@/lib/offline-payments";
 import { admin, appOrigin, integrationsMode, must } from "@/lib/database";
 import { actor, appResponse, authClient, jsonBody, route, sameOrigin } from "@/lib/http";
@@ -43,6 +45,10 @@ async function handleGet(request:Request, path:string[]) {
     case "invoice/credit": return appResponse(await listHomeCredits(await actor(),parse(uuid,url.searchParams.get("id"))));
     case "public":
       return appResponse(await publicCatalog());
+    case "jobs/hours": return appResponse(await workHours(await actor(),url.searchParams));
+    case "jobs/hours/export": return exportWorkHours(await actor(),url.searchParams);
+    case "jobs/history": return appResponse(await jobHistory(await actor(),url.searchParams));
+    case "jobs/history-record": return appResponse(await jobHistoryRecord(await actor(),parse(uuid,url.searchParams.get("id"))));
     case "jobs/work": return appResponse(await fieldWork(await actor(),parse(uuid,url.searchParams.get("id"))));
     case "portal": {
       const db = admin();
@@ -193,6 +199,8 @@ async function handlePost(request:Request, path:string[]) {
       const body=parse(z.object({id:uuid,version:z.number().int().positive()}),input);
       return appResponse(must(await admin().rpc("app_link_home_job_site",{p_actor:profile.id,p_job:body.id,p_version:body.version})));
     }
+    case "jobs/hours": return appResponse(await changeWorkHours(profile,input));
+    case "jobs/tasks": return appResponse(await changeFieldTask(profile,input));
     case "jobs/clock": return appResponse(await clockWork(profile,input));
     case "jobs/material": return appResponse(await recordJobMaterial(profile,input));
     case "search": {

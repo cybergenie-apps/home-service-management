@@ -10,10 +10,11 @@ import { displayDate, displayDetail, Failure, Glyph, lineItems, messageOf, Money
 
 const app:AppDefinition = definition;
 
-export function PrintRecord({id,message}:{id:string;message?:string}) {
-  const [rows,setRows] = useState<AppRecord[]>([]);
+export function PrintRecord({id,message,issuedRows}:{id:string;message?:string;issuedRows?:AppRecord[]}) {
+  const [rows,setRows] = useState<AppRecord[]>(issuedRows??[]);
   const [error,setError] = useState("");
   useEffect(() => {
+    if(issuedRows)return;
     let current = true;
     const route=message?"documents/snapshot?"+new URLSearchParams({id,message}):"workspace";
     requestJson<{records:AppRecord[];profile?:Profile}>(route).then(({records,profile}) => {
@@ -22,7 +23,7 @@ export function PrintRecord({id,message}:{id:string;message?:string}) {
       if(current)setRows(records);
     }).catch((error)=>{if(current)setError(messageOf(error));});
     return ()=>{current=false;};
-  },[id,message]);
+  },[id,message,issuedRows]);
   const record = rows.find((row)=>row.id===id);
   const entity = app.entities.find(({key})=>key===record?.kind);
   const items = lineItems(record?.data.line_items);
@@ -32,10 +33,10 @@ export function PrintRecord({id,message}:{id:string;message?:string}) {
   const zone = stringValue(record?.data.timezone) || "America/Los_Angeles";
   const customer = rows.find((row)=>row.id===record?.customer_id);
   return <main className="print-frame">
-    <header className="print-controls actions"><Link href="/workspace" className="button subtle"><Glyph name="left"/> Workspace</Link>
+    <header className="print-controls actions">{issuedRows?null:<Link href="/workspace" className="button subtle"><Glyph name="left"/> Workspace</Link>}
       {record ? <button className="button primary" onClick={()=>window.print()}>Print or save PDF</button>:null}</header>
     {error ? <Failure>{error}</Failure>:!record ? <p>Loading document…</p>:<article className="print-paper">
-      {message?<p className="muted">Document as queued for delivery</p>:null}
+      {message?<p className="muted">Document as queued for delivery</p>:issuedRows?<p className="muted">Document as issued</p>:null}
       {typeof record.data.document_logo==="string"?<Image src={record.data.document_logo} width={120} height={48}
         alt={stringValue(record.data.document_sender)||"Business logo"} unoptimized className="document-logo"/>:null}
       <p className="eyebrow">{stringValue(record.data.document_sender)||app.title} · {entity?.document ?? entity?.label}</p>

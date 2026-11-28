@@ -9,7 +9,8 @@ import type { AppDefinition, AppRecord, Conversion, Entity, Profile, RecordDraft
 import { closedStates, isOperator, labelFor, stringValue } from "@/lib/model";
 import { fieldToDraft } from "@/lib/validation";
 import { ApiError, displayDate, Failure, Glyph, messageOf, Money, requestJson, Status } from "./ui";
-import { customStatus } from "@/lib/custom-fields";
+import { WorkHours } from "./work-hours";
+import { customStatus,orderedStatuses } from "@/lib/custom-fields";
 import { TodayBoard } from "./today-board";
 import { BusinessReport } from "./business-report";
 import { RecordEditor } from "./record-editor";
@@ -107,7 +108,7 @@ export function Workspace() {
     return !query || [row.title,row.status,stringValue(row.data.tags),records.find(({id}) => id === row.customer_id)?.title,
       records.find(({id}) => id === row.location_id)?.title].some((value) => value?.toLowerCase().includes(query));
   });
-  const screenName = entity?.plural ?? ({overview:"Overview",today:"Today",dispatch:"Dispatch board",search:"Search workspace",calendar:"Calendar",reports:"Reports",team:"Team access"}[screen] || app.title);
+  const screenName = entity?.plural ?? ({overview:"Overview",today:"Today",dispatch:"Dispatch board",search:"Search workspace",calendar:"Calendar",reports:"Reports",hours:"Work hours",team:"Team access"}[screen] || app.title);
   const editorEntity = editing && app.entities.find(({key}) => key === editing.kind);
   const sections = [
     {id:"operations",label:"Operations"},
@@ -149,6 +150,7 @@ export function Workspace() {
         })}
         {operator ? <div className="nav-group extra">
           <button className={screen==="reports"?"selected":""} onClick={() => navigate("reports")}><Glyph name="activity"/><span>Reports</span></button>
+          <button className={screen==="hours"?"selected":""} onClick={()=>navigate("hours")}><Glyph name="clock"/><span>Work hours</span></button>
           {["owner","manager"].includes(profile.role) ? <button className={screen==="team"?"selected":""}
             onClick={() => navigate("team")}><Glyph name="settings"/><span>Team access</span></button>:null}
         </div>:null}
@@ -177,6 +179,7 @@ export function Workspace() {
         {screen==="search" && operator?<WorkspaceSearch onOpen={open}/>:null}
         {screen==="calendar" ? <Calendar records={records} zone={zone} onOpen={open}/>:null}
         {screen==="today" && operator?<TodayBoard records={records} profile={profile} zone={zone} onOpen={open}/>:null}
+        {screen==="hours" && operator?<WorkHours zone={zone} records={records} people={team}/>:null}
         {screen==="reports" && operator ? <BusinessReport records={records} zone={zone} onOpen={open}/>:null}
         {screen==="team" && operator ? <Team team={team} records={records} profile={profile} mode={mode} refresh={refresh}/>:null}
         {entity ? <>
@@ -227,7 +230,7 @@ function RecordsTable({entity,records,filtered,search,filter,zone,operator,older
         placeholder={"Search "+entity.plural.toLowerCase()+"…"} value={search} onChange={(event) => onSearch(event.target.value)}/></label>
       <select aria-label="Filter by status" value={filter} onChange={(event) => onFilter(event.target.value)}>
         <option value="">All active statuses</option>
-        {entity.states.map((state) => <option key={state} value={state}>{statusLabels.get(state)||labelFor(state)}</option>)}
+        {orderedStatuses(entity.states,statusLabels).map((state) => <option key={state} value={state}>{statusLabels.get(state)?.label||labelFor(state)}</option>)}
       </select>
       <label className="toggle-line toolbar-toggle"><input type="checkbox" checked={older} onChange={(event) => onOlder(event.target.checked)}/><span>Archived</span></label>
       {operator ? <div className="table-actions">
@@ -260,7 +263,7 @@ function RecordsTable({entity,records,filtered,search,filter,zone,operator,older
           <td><button type="button" className="table-record" onClick={() => onOpen(row)}>
             <span className="record-mark"><Glyph name={entity.icon} size={17}/></span>
             <span><strong>{row.title}</strong>{detail ? <small>{detail}</small>:null}</span></button></td>
-          <td><Status value={row.status} label={statusLabels.get(row.status)}/></td>
+          <td><Status value={row.status} label={statusLabels.get(row.status)?.label} tone={statusLabels.get(row.status)?.tone}/></td>
           {hasSchedule ? <td className="nowrap">{displayDate(row.starts_at,stringValue(row.data.timezone)||zone)}</td>:null}
           {hasMoney ? <td className="numeric">{row.amount_cents ? Money(row.amount_cents) : "—"}</td>:null}
           <td className="muted nowrap column-updated">{displayDate(row.updated_at,zone,false)}</td>
