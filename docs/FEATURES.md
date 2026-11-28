@@ -150,3 +150,21 @@ Use **Custom fields** for additional typed information and **Workflow labels** t
 ### Workflow labels
 
 ![The jobs list displays the configured workflow label and color.](screenshots/workflow-labels.png)
+
+### Archive and restore configuration
+
+A service, customer site, piece of equipment, or technician slot cannot be archived while active records depend on it. Fix the active references and try again. In the Archived list, owners and managers can open an eligible configuration record and select **Restore configuration**. Recovered services start unpublished so the owner can review them before listing them again. Historical job and payment records keep their existing lifecycle.
+
+![An owner can restore a previously archived service from its record.](screenshots/configuration-restore.png)
+
+### Attach a batch of photos or PDFs
+
+Open **Activity** and choose multiple files. The existing 4 MB per-file and 20-attachment limits apply. The workspace lists any failed files individually and keeps the uploads that completed. Retry the failed files individually after correcting them.
+
+![Two job photos were added and the unsupported file has its own error message.](screenshots/batch-attachments.png)
+
+### Save the workspace appearance
+
+Use the appearance button in the workspace header to switch between light and dark. The preference is saved for this profile in this browser.
+
+![The Home Service Ops workspace in dark appearance.](screenshots/dark-workspace.png)

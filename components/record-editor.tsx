@@ -13,6 +13,7 @@ import { HomeCredit } from "./home-credit";
 import { OfflineReceipts } from "./offline-receipts";
 import { JobCustomerHistory } from "./job-customer-history";
 import { FieldWork } from "./field-work";
+import { recoverableConfiguration } from "@/lib/configuration";
 import { centsInput, fieldToDraft } from "@/lib/validation";
 import {
   defaultValue, displayDate, displayDetail, Failure, FieldInput, Glyph, lineItems, messageOf, Money, requestJson, sendFile, Status,
@@ -45,6 +46,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState("");
   const [notice,setNotice] = useState("");
+  const [uploadProgress,setUploadProgress] = useState("");
   const [share,setShare] = useState("");
   const [checkout,setCheckout] = useState<Checkout|null>(null);
   const [refund,setRefund] = useState("");
@@ -123,8 +125,24 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
       await updateDetails();setNotice("Message queued.");
     });
   }
-  async function upload(file:File) {
-    await run(async () => {await sendFile(file,{id});await updateDetails();setNotice("Attachment added.");});
+  async function upload(files:File[]) {
+    if(!files.length)return;
+    await run(async ()=>{
+      const remaining=Math.max(0,20-(detail?.files.length??0));
+      if(files.length>remaining)throw new Error("Choose at most "+remaining+" more attachments for this record.");
+      let uploaded=0;
+      const failures:string[]=[];
+      try {
+        for(const [index,file] of files.entries()){
+          setUploadProgress("Uploading "+(index+1)+" of "+files.length+"…");
+          try {await sendFile(file,{id});uploaded++;}
+          catch(error){failures.push(file.name+": "+messageOf(error));}
+        }
+        if(uploaded)await updateDetails();
+        if(uploaded)setNotice(uploaded+" "+(uploaded===1?"attachment added.":"attachments added."));
+        if(failures.length)setError(failures.join(" "));
+      }finally {setUploadProgress("");}
+    });
   }
   async function requestRefund(event:FormEvent) {
     event.preventDefault();
@@ -148,6 +166,8 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
   }
   const priced = records.filter((row)=>row.kind==="price_item"&&row.status==="active");
   const subscribed = detail?.payments.some((item)=>item.period && item.provider_subscription && item.status==="paid");
+  const canRestore=record?.status==="archived"&&recoverableConfiguration.has(entity.key);
+  const manager=profile.role==="owner"||profile.role==="manager";
   const choices = record && profile.role !== "vendor" ? allowedStates(entity,record.status)
     : record && profile.role === "vendor" ? allowedStates(entity,record.status).filter((item)=>[record.status,"scheduled","in_progress","completed"].includes(item))
     : entity.states;
@@ -171,6 +191,13 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
       {error ? <Failure>{error}</Failure>:null}
       {notice ? <p className="notice" role="status">{notice}</p>:null}
       {tab==="details" ? <>
+        {record&&canRestore&&manager?<section className="notice">
+          <p>Restore the previous configuration status. A restored public service can be published after review.</p>
+          <button type="button" className="button subtle" disabled={busy} onClick={async()=>{
+            const saved=await run(()=>requestJson<AppRecord>("configuration/restore",{id:record.id,version:record.version}));
+            if(saved){setStatus(saved.status);setData(beginning(entity,saved));setNotice("Configuration restored.");await onSave(saved);}
+          }}>Restore configuration</button>
+        </section>:null}
         {editable ? <form id="record-form" onSubmit={save}>
           {requiredSteps.length ? <ServiceSteps steps={requiredSteps} checked={valueArray(data.checked_steps)}
             readOnly={busy || record?.status === "archived"}
@@ -248,9 +275,14 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
           <h3>Attachments</h3>
           {detail?.files.length ? <div className="attachment-list">{detail.files.map((file)=><a className="button subtle small" href={"/api/file?id="+file.id}
             key={file.id}><Glyph name="download" size={16}/>{file.filename}</a>)}</div>:<p className="muted">No attachments yet.</p>}
-          {editable ? <label className="field"><span>Attach photo or PDF</span><input type="file" disabled={busy}
-            accept="image/jpeg,image/png,image/webp,application/pdf" onChange={(event)=>{const file=event.target.files?.[0];if(file)void upload(file);}}/>
-            <small>Up to 4 MB per file.</small></label>:null}
+          {editable ? <label className="field"><span>Attach photos or PDFs</span><input type="file" disabled={busy||!detail} multiple
+            accept="image/jpeg,image/png,image/webp,application/pdf" onChange={(event)=>{
+              const files=Array.from(event.currentTarget.files??[]);
+              event.currentTarget.value="";
+              void upload(files);
+            }}/>
+            <small>Up to 4 MB per file and 20 attachments per record.</small></label>:null}
+          {uploadProgress?<p aria-live="polite" className="muted">{uploadProgress}</p>:null}
         </section>:null}
       </>:null}
       {tab==="customer" && record && operator ? <>

@@ -97,9 +97,9 @@ export async function uploadFile(file:File,id:string|undefined,profile:Profile|u
   const key = row.id + "/" + randomUUID();
   const filename = file.name.replace(/[^a-zA-Z0-9._ -]/g,"_").slice(0,120) || "attachment";
   must(await db.storage.from("app-files").upload(key,bytes,{contentType:mime,upsert:false}));
-  const result = await db.from("app_files").insert({record_id:row.id,path:key,filename,mime}).select("id").single();
+  const result = await db.rpc("app_register_home_attachment",{p_record:row.id,p_path:key,p_filename:filename,p_mime:mime});
   if (result.error) await db.storage.from("app-files").remove([key]);
-  return must(result);
+  return {id:must(result) as string};
 }
 
 export async function fileDownload(profile:Profile,id:string) {

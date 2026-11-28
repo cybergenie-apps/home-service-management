@@ -84,6 +84,23 @@ create table public.app_files (
   mime text not null,
   created_at timestamptz not null default now()
 );
+create index app_files_record on public.app_files(record_id,created_at desc);
+
+create function public.app_register_home_attachment(p_record uuid,p_path text,p_filename text,p_mime text)
+returns uuid language plpgsql set search_path=public,pg_catalog as $$
+declare file_id uuid;
+begin
+  perform id from public.app_records where id=p_record for update;
+  if not found then raise exception 'ATTACHMENT: This record is unavailable.'; end if;
+  if exists(select 1 from public.app_files where record_id=p_record offset 19 limit 1) then
+    raise exception 'ATTACHMENT: This item already has 20 attachments.';
+  end if;
+  insert into public.app_files(record_id,path,filename,mime) values(p_record,p_path,p_filename,p_mime) returning id into file_id;
+  return file_id;
+end;
+$$;
+revoke all on function public.app_register_home_attachment(uuid,text,text,text) from public,anon,authenticated;
+grant execute on function public.app_register_home_attachment(uuid,text,text,text) to service_role;
 
 create table public.app_payments (
   id uuid primary key default gen_random_uuid(),
@@ -217,6 +234,26 @@ insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_typ
 values ('app-files', 'app-files', false, 5242880, array['image/jpeg','image/png','image/webp','application/pdf'])
 on conflict (id) do nothing;
 
+create function public.app_home_configuration_references(item jsonb)
+returns table(id uuid) language sql immutable set search_path=public,pg_catalog as $$
+  select distinct value::uuid
+  from (
+    values (item->>'parent_id'),(item->'data'->>'service'),(item->'data'->>'site'),(item->'data'->>'equipment')
+    union all
+    select jsonb_array_elements_text(case when jsonb_typeof(item->'data'->'technicians')='array'
+      then item->'data'->'technicians' else '[]'::jsonb end)
+  ) ids(value)
+  where value~*'^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+$$;
+create function public.app_home_configuration_in_use(stage text)
+returns boolean language sql immutable strict set search_path=public,pg_catalog as $$
+  select stage not in ('archived','cancelled','void','expired','refunded','declined','ended','done','completed','retired','inactive','paid')
+$$;
+revoke all on function public.app_home_configuration_references(jsonb),
+  public.app_home_configuration_in_use(text) from public,anon,authenticated;
+grant execute on function public.app_home_configuration_references(jsonb),
+  public.app_home_configuration_in_use(text) to service_role;
+
 create function public.app_save_record(p_actor uuid, p_row jsonb, p_resources uuid[] default '{}',
   p_quantity integer default 1, p_credit uuid default null, p_event jsonb default '{}')
 returns public.app_records language plpgsql set search_path = public, pg_catalog as $$
@@ -232,6 +269,7 @@ declare
   cap integer;
   pass_cycle integer;
   task_job public.app_records;
+  dependency public.app_records;
 begin
   if p_row->>'kind'='job_task' then
     select * into task_job from public.app_records where id=(p_row->>'parent_id')::uuid and kind='job' for update;
@@ -266,6 +304,25 @@ begin
     end if;
   elsif coalesce((p_row->>'version')::integer,0) <> 0 then
     raise exception 'STALE: This record is no longer available.';
+  end if;
+
+  if previous.kind in ('service','site','equipment','technician') and previous.status is distinct from 'archived'
+    and p_row->>'status'='archived' and exists(
+      select 1 from public.app_records active where active.id<>rid and public.app_home_configuration_in_use(active.status)
+      and rid in (select id from public.app_home_configuration_references(to_jsonb(active)))
+    ) then
+    raise exception 'DEPENDENCY: Active records still reference this item. Update the linked work or configuration first.';
+  end if;
+  if public.app_home_configuration_in_use(p_row->>'status') then
+    for dependency in
+      select item.* from public.app_records item where item.kind in ('service','site','equipment','technician') and item.id<>rid
+      and item.id in (select id from public.app_home_configuration_references(p_row))
+      and (not coalesce(public.app_home_configuration_in_use(previous.status),false)
+        or item.id not in (select id from public.app_home_configuration_references(to_jsonb(previous))))
+      order by item.id for share
+    loop
+      if dependency.status='archived' then raise exception 'DEPENDENCY: A selected configuration item is archived.'; end if;
+    end loop;
   end if;
 
   -- Lock the old and new resources in consistent order. Include released resources so a

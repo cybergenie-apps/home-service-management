@@ -622,3 +622,89 @@ test("configured workflow labels apply badge colors and ordering without changin
   await row.getByRole("button",{name:/^Filter and thermostat service/}).click();
   await expect(dialog(page).getByLabel("Status",{exact:true})).toHaveValue(status);
 });
+
+testWithGuest("archiving shared configuration respects dependencies and restores safely",async ({page,guest})=>{
+  await signIn(page);
+  async function put(draft:Record<string,unknown>) {
+    const response=await page.request.post("/api/record",{data:draft});
+    expect(response.ok(),await response.text()).toBeTruthy();
+    return await response.json() as AppRecord;
+  }
+  const service=await put({kind:"service",title:"Heat pump survey",status:"active",data:{location:fixture.ids.site,public:true}});
+  const request=await put({kind:"request",title:"Linked survey enquiry",status:"new",data:{location:fixture.ids.site,service:service.id}});
+  const archive={kind:"service",id:service.id,title:service.title,version:service.version,status:"archived"};
+  const blocked=await page.request.post("/api/record",{data:archive});
+  expect(blocked.status()).toBe(409);
+  expect((await blocked.json()).code).toBe("DEPENDENCY");
+  await put({kind:"request",id:request.id,title:request.title,version:request.version,status:"archived"});
+  const archived=await put(archive);
+  await signIn(guest,fixture.guestEmail);
+  expect((await guest.request.post("/api/configuration/restore",{data:{id:archived.id,version:archived.version}})).status()).toBe(403);
+  await page.goto("/workspace?record="+archived.id);
+  const restore=dialog(page).getByRole("button",{name:"Restore configuration",exact:true});
+  await expect(restore).toBeVisible();
+  await restore.scrollIntoViewIfNeeded();
+  await page.screenshot({path:"artifacts/configuration-restore.png",animations:"disabled",fullPage:true});
+  await restore.click();
+  await expect(dialog(page).getByText("Configuration restored.",{exact:true})).toBeVisible();
+  const restored=(await (await page.request.get("/api/workspace")).json()).records.find((item:AppRecord)=>item.id===service.id);
+  expect(restored).toMatchObject({status:"active",data:{public:false}});
+
+  const racing=await put({kind:"service",title:"Seasonal diagnostic",status:"active",data:{location:fixture.ids.site}});
+  const parallel=await Promise.all([
+    page.request.post("/api/record",{data:{...archive,id:racing.id,title:racing.title,version:racing.version}}),
+    page.request.post("/api/record",{data:{kind:"request",title:"Concurrent service enquiry",status:"new",
+      data:{location:fixture.ids.site,service:racing.id}}}),
+  ]);
+  expect(parallel.filter(response=>response.ok())).toHaveLength(1);
+});
+
+test("photo batches report individual failures and keep the successful files",async ({page})=>{
+  await signIn(page);
+  await page.goto("/workspace?record="+fixture.ids.primary);
+  await dialog(page).getByRole("button",{name:"Activity",exact:true}).click();
+  const input=dialog(page).getByLabel("Attach photos or PDFs");
+  await expect(input).toBeEnabled();
+  const image=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jG2kAAAAASUVORK5CYII=","base64");
+  await input.setInputFiles([
+    {name:"Before.png",mimeType:"image/png",buffer:image},
+    {name:"Invalid.png",mimeType:"image/png",buffer:Buffer.from("invalid image")},
+    {name:"After.png",mimeType:"image/png",buffer:image},
+  ]);
+  await expect(dialog(page).getByRole("link",{name:"Before.png",exact:true})).toBeVisible();
+  await expect(dialog(page).getByRole("link",{name:"After.png",exact:true})).toBeVisible();
+  await expect(dialog(page).getByText(/Invalid\.png: Use a JPEG/)).toBeVisible();
+  await expect(dialog(page).getByRole("link",{name:"Invalid.png",exact:true})).toHaveCount(0);
+  await dialog(page).getByRole("heading",{name:"Attachments",exact:true}).scrollIntoViewIfNeeded();
+  await page.screenshot({path:"artifacts/batch-attachments.png",animations:"disabled",fullPage:true});
+  const {admin,must}=await import("../../lib/database");
+  if(!["127.0.0.1","localhost"].includes(new URL(process.env.NEXT_PUBLIC_SUPABASE_URL??"").hostname))
+    throw new Error("The attachment contention test requires disposable local data.");
+  const db=admin();
+  const id=fixture.ids.primary;
+  const count=must(await db.from("app_files").select("id").eq("record_id",id))!.length;
+  must(await db.from("app_files").insert(Array.from({length:19-count},(_,index)=>({
+    record_id:id,path:id+"/synthetic-"+index,filename:"Synthetic placeholder.png",mime:"image/png",
+  }))));
+  const before=must(await db.storage.from("app-files").list(id))!.length;
+  const raced=await Promise.all(["Final A.png","Final B.png"].map(name=>page.request.post("/api/file",
+    {multipart:{id,file:{name,mimeType:"image/png",buffer:image}}})));
+  expect(raced.filter(response=>response.ok())).toHaveLength(1);
+  expect(must(await db.from("app_files").select("id").eq("record_id",id))).toHaveLength(20);
+  expect(must(await db.storage.from("app-files").list(id))).toHaveLength(before+1);
+});
+
+test("the workspace appearance persists for this profile and public pages stay separate",async ({page})=>{
+  await signIn(page);
+  const appearance=page.getByRole("button",{name:"Dark workspace appearance"});
+  const shell=page.locator(".workspace-shell");
+  await expect(shell).toHaveAttribute("data-theme","light");
+  await appearance.click();
+  await expect(shell).toHaveAttribute("data-theme","dark");
+  await page.reload();
+  await expect(appearance).toHaveAttribute("aria-pressed","true");
+  await expect(shell).toHaveAttribute("data-theme","dark");
+  await page.screenshot({path:"artifacts/dark-workspace.png",animations:"disabled",fullPage:true});
+  await page.goto("/request");
+  await expect(page.locator("[data-theme='dark']")).toHaveCount(0);
+});
