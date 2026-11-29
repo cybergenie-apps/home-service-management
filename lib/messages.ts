@@ -1,12 +1,12 @@
 import { collectDocument } from "./document-snapshot";
-import { createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { admin, appOrigin, integrationsMode, must } from "./database";
 import { newToken, tokenHash } from "./intake";
 import type { AppRecord, MessageRow, Profile } from "./model";
 import { labelFor, stringValue } from "./model";
 import { assertOperator, assertReader, definition, recordById } from "./records";
-import { AppError, e164, parse } from "./validation";
+import { isTwilioMessageSid, prepareTwilioSms, readTwilioWebhook, smsBodyLimit, submitTwilioSms, twilioXml, unconfirmedSmsNote } from "./twilio";
+import { AppError, e164, parse, uuid } from "./validation";
 
 export async function queueMessage(
   row: AppRecord,
@@ -31,19 +31,28 @@ export async function queueMessage(
   }
   const snapshot=input.channel==="email"?await collectDocument(row):null;
   const cc=snapshot?stringValue(row.data.document_cc):"";
-  let suffix="";
-  let issuedToken:string|null=null;
-  const expires=new Date(Date.now()+30*86400000).toISOString();
-  if (input.link) {
-    const token = newToken();
-    must(await db.from("app_portal_links").insert({token_hash:tokenHash(token),record_id:row.id,expires_at:expires}));
-    suffix += "\n\nView and manage this item: " + appOrigin() + "/portal/" + token;
-    if(snapshot) {
-      issuedToken=newToken();
+  let suffix = "";
+  let issuedToken: string | null = null;
+  const expires = new Date(Date.now() + 30 * 86400000).toISOString();
+  const portalToken = input.link ? newToken() : null;
+  if (portalToken) {
+    suffix += "\n\nView and manage this item: " + appOrigin() + "/portal/" + portalToken;
+    if (snapshot) {
+      issuedToken = newToken();
       suffix += "\nView the issued document: " + appOrigin() + "/issued/" + issuedToken;
     }
   }
-  if (input.channel === "sms") suffix += "\nReply STOP to opt out.";
+  if (input.channel === "sms") {
+    suffix += "\nReply STOP to opt out.";
+    if (input.body.length + suffix.length > smsBodyLimit) {
+      throw new AppError("SMS can contain up to 1,600 characters including the customer link and opt-out text.");
+    }
+  }
+  if (portalToken) {
+    must(await db.from("app_portal_links").insert({
+      token_hash: tokenHash(portalToken), record_id: row.id, expires_at: expires,
+    }));
+  }
   const fields = {record_id:row.id,channel:input.channel,recipient,subject:input.subject,body:input.body.slice(0,4000-suffix.length)+suffix,
     due_at:input.due ?? new Date().toISOString(),dedup_key:input.dedup ?? null,
     document_snapshot:snapshot,document_token_hash:issuedToken?tokenHash(issuedToken):null,
@@ -91,7 +100,14 @@ export async function queueMaintenanceAlert(row:AppRecord) {
   },{onConflict:"dedup_key",ignoreDuplicates:true}));
 }
 
-async function deliver(job:MessageRow) {
+type Delivery = {
+  status: "sent" | "suppressed" | "simulated" | "retry" | "failed" | "unconfirmed";
+  id: string | null;
+  error?: string | null;
+  expectedStatus?: "unconfirmed";
+};
+
+async function deliver(job: MessageRow): Promise<Delivery | null> {
   const db = admin();
   if (job.channel === "sms") {
     const blocked = must(await db.from("app_sms_opt_out").select("phone").eq("phone",job.recipient).maybeSingle());
@@ -118,96 +134,102 @@ async function deliver(job:MessageRow) {
     const result = await response.json() as {id?:string};
     return {status:"sent",id:result.id ?? null};
   }
-  const key = process.env.LINQ_API_TOKEN;
-  const from = process.env.LINQ_FROM_NUMBER;
-  if (!key || !from || !e164(from)) throw new AppError("Configure a Linq API number before sending text.",503,"CONFIG");
-  const response = await fetch("https://api.linqapp.com/api/partner/v3/chats",{
-    method:"POST",headers:{"Authorization":"Bearer "+key,"Content-Type":"application/json"},
-    body:JSON.stringify({from:e164(from),to:[job.recipient],
-      message:{parts:[{type:"text",value:job.body}],idempotency_key:job.id}}),
-    signal:AbortSignal.timeout(12000),
-  });
-  if (!response.ok) throw new AppError("Linq returned status " + response.status + ".",502,"PROVIDER");
-  const result = await response.json() as {message?:{id?:string};chat?:{message?:{id?:string}};message_id?:string};
-  return {status:"sent",id:result.message_id ?? result.message?.id ?? result.chat?.message?.id ?? null};
+  const message = prepareTwilioSms(job);
+  // Reserve the provider submission before sending. A network failure can leave
+  // acceptance unknown, and a second submission could send a duplicate text.
+  const reserved = must(await db.from("app_messages").update({
+    status: "unconfirmed", leased_at: null, last_error: unconfirmedSmsNote,
+  }).eq("id", job.id).eq("status", "sending").eq("attempts", job.attempts).select("id").maybeSingle());
+  if (!reserved) return null;
+  return { ...await submitTwilioSms(message), expectedStatus: "unconfirmed" };
 }
 
 export async function processMessages() {
   const db = admin();
-  const jobs = must(await db.rpc("app_claim_messages",{p_limit:12})) as MessageRow[];
+  const jobs = must(await db.rpc("app_claim_messages", { p_limit: 12 })) as MessageRow[];
   let processed = 0;
   await Promise.all(jobs.map(async (job) => {
+    const retryAt = new Date(Date.now() + 2 ** job.attempts * 60000).toISOString();
     try {
       const delivery = await deliver(job);
+      if (!delivery) return;
+      const retry = delivery.status === "retry" && job.attempts < 5;
       must(await db.from("app_messages").update({
-        status:delivery.status,provider_id:delivery.id,last_error:null,leased_at:null,
-      }).eq("id",job.id).eq("attempts",job.attempts));
+        status: delivery.status === "retry" && !retry ? "failed" : delivery.status,
+        provider_id: delivery.id,
+        last_error: delivery.error ?? null,
+        leased_at: null,
+        ...(retry ? { due_at: retryAt } : {}),
+      }).eq("id", job.id).eq("attempts", job.attempts).eq("status", delivery.expectedStatus ?? "sending"));
       processed++;
     } catch (error) {
       const reason = error instanceof AppError ? error.message : "The provider could not be reached.";
-      must(await db.from("app_messages").update({status:job.attempts >= 5 ? "failed" : "retry",
-        due_at:new Date(Date.now()+2 ** job.attempts*60000).toISOString(),last_error:reason,leased_at:null,
-      }).eq("id",job.id).eq("attempts",job.attempts));
+      must(await db.from("app_messages").update({
+        status: job.attempts >= 5 ? "failed" : "retry",
+        due_at: retryAt,
+        last_error: reason,
+        leased_at: null,
+      }).eq("id", job.id).eq("attempts", job.attempts).eq("status", "sending"));
     }
   }));
-  return {processed,claimed:jobs.length};
+  return { processed, claimed: jobs.length };
 }
 
-function fixedEqual(a:string,b:string) {
-  const left = Buffer.from(a);
-  const right = Buffer.from(b);
-  return left.length === right.length && timingSafeEqual(left,right);
-}
-
-export function verifyLinq(raw:string,signature:string,timestamp:string,secret:string) {
-  const actual = createHmac("sha256",secret).update(timestamp+"."+raw).digest("hex");
-  const sec = Number(timestamp);
-  if (!Number.isFinite(sec) || Math.abs(Date.now()/1000 - sec) > 300 ||
-    !fixedEqual(signature.replace(/^sha256=/,""),actual)) throw new AppError("Invalid Linq signature.",400,"SIGNATURE");
-}
-
-const received = z.object({
-  event_id:z.string().max(255).optional(),id:z.string().max(255).optional(),
-  event_type:z.string().optional(),type:z.string().optional(),
-  data:z.object({
-    id:z.string().optional(),message_id:z.string().optional(),service:z.string().optional(),
-    from:z.union([z.string(),z.object({handle:z.string().optional()})]).optional(),
-    sender_handle:z.object({handle:z.string().optional()}).optional(),
-    parts:z.array(z.object({type:z.string(),value:z.string().max(4000)})).optional(),
-  }),
-});
-
-export async function handleLinq(request:Request) {
-  const secret = process.env.LINQ_WEBHOOK_SECRET;
-  if (!secret) throw new AppError("Configure the Linq signing secret.",503);
-  const raw = await request.text();
-  if (raw.length > 64000) throw new AppError("Request too large.",413);
-  verifyLinq(raw,request.headers.get("x-webhook-signature") ?? "",
-    request.headers.get("x-webhook-timestamp") ?? "",secret);
-  let value: unknown;
-  try { value = JSON.parse(raw); } catch { throw new AppError("Invalid webhook."); }
-  const payload = parse(received,value);
-  const type = payload.event_type ?? payload.type;
-  const eventId = payload.event_id ?? payload.id ?? (type + ":" + (payload.data.id ?? payload.data.message_id));
-  const db = admin();
-  if (type === "message.delivered") {
-    const providerId = payload.data.message_id ?? payload.data.id;
-    if (providerId) must(await db.from("app_messages").update({status:"delivered"})
-      .eq("provider_id",providerId).eq("channel","sms").eq("status","sent"));
-    return {next:"recorded"};
+export async function handleTwilioSms(request: Request) {
+  const { fields, phone: line } = await readTwilioWebhook(request);
+  if (fields.To !== line || !isTwilioMessageSid(fields.MessageSid)) {
+    throw new AppError("Unexpected Twilio inbound message.", 400);
   }
-  if (type !== "message.received") return {next:"ignored"};
-  const from = typeof payload.data.from === "string" ? payload.data.from :
-    payload.data.from?.handle ?? payload.data.sender_handle?.handle ?? "";
-  const phone = e164(from);
-  const body = (payload.data.parts ?? []).filter((part) => part.type === "text").map((part) => part.value).join("\n");
-  if (!phone || !body) return {next:"ignored"};
-  const optedOut = /^(STOP|STOPALL|UNSUBSCRIBE|CANCEL|END|QUIT)$/i.test(body.trim());
-  if (optedOut) must(await db.from("app_sms_opt_out").upsert({phone}));
-  const match = must(await db.from("app_messages").select("record_id").eq("channel","sms").eq("recipient",phone)
-    .in("status",["sent","delivered"]).order("created_at",{ascending:false}).limit(1).maybeSingle()) as {record_id:string}|null;
-  if (match) must(await db.from("app_messages").upsert({record_id:match.record_id,channel:"sms",recipient:phone,
-    subject:optedOut ? "SMS opt-out" : "Text reply",body:body.slice(0,4000),status:"received",dedup_key:"linq:"+eventId},
-    {onConflict:"dedup_key",ignoreDuplicates:true}));
-  return {next:optedOut ? "opted_out" : "recorded"};
+
+  const phone = e164(fields.From ?? "");
+  const body = fields.Body ?? "";
+  if (!phone) return twilioXml("<Response/>");
+  const optedOut = fields.OptOutType === "STOP" || /^(STOP|STOPALL|UNSUBSCRIBE|CANCEL|END|QUIT)$/i.test(body.trim());
+  if (!body.trim() && !optedOut) return twilioXml("<Response/>");
+
+  const db = admin();
+  if (optedOut) must(await db.from("app_sms_opt_out").upsert({ phone }));
+  if (body.trim()) {
+    const match = must(await db.from("app_messages").select("record_id")
+      .eq("channel", "sms").eq("recipient", phone).in("status", ["sent", "delivered"])
+      .order("created_at", { ascending: false }).limit(1).maybeSingle());
+    if (match) {
+      must(await db.from("app_messages").upsert({
+        record_id: match.record_id,
+        channel: "sms",
+        recipient: phone,
+        subject: optedOut ? "SMS opt-out" : "Text reply",
+        body: body.slice(0, smsBodyLimit),
+        status: "received",
+        provider_id: fields.MessageSid,
+        dedup_key: "twilio:" + fields.MessageSid,
+      }, { onConflict: "dedup_key", ignoreDuplicates: true }));
+    }
+  }
+  return twilioXml("<Response/>");
+}
+
+export async function handleTwilioStatus(request: Request) {
+  const { fields, phone, url } = await readTwilioWebhook(request);
+  const providerId = fields.MessageSid;
+  if (!isTwilioMessageSid(providerId) || (fields.From && fields.From !== phone)) {
+    throw new AppError("Unexpected Twilio message status.", 400);
+  }
+  const jobId = parse(uuid, url.searchParams.get("job"));
+  const providerStatus = fields.MessageStatus;
+  const failed = ["failed", "undelivered", "canceled"].includes(providerStatus);
+  if (!failed && providerStatus !== "sent" && providerStatus !== "delivered") return new Response(null, { status: 204 });
+
+  const code = /^\d{5}$/.test(fields.ErrorCode ?? "") ? " (" + fields.ErrorCode + ")" : "";
+  let update = admin().from("app_messages").update({
+    provider_id: providerId,
+    status: failed ? "failed" : providerStatus,
+    leased_at: null,
+    last_error: failed ? "Twilio reported " + providerStatus + code + "." : null,
+  }).eq("id", jobId).eq("channel", "sms")
+    .in("status", providerStatus === "sent" ? ["unconfirmed"] : ["sent", "unconfirmed"])
+    .or("provider_id.is.null,provider_id.eq." + providerId);
+  if (fields.To) update = update.eq("recipient", fields.To);
+  must(await update);
+  return new Response(null, { status: 204 });
 }

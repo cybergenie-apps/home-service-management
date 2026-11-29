@@ -11,7 +11,8 @@ import { offlinePayment, reverseOfflinePayment } from "@/lib/offline-payments";
 import { admin, appOrigin, integrationsMode, must } from "@/lib/database";
 import { actor, appResponse, authClient, jsonBody, route, sameOrigin } from "@/lib/http";
 import { portalAction, portalRecord, portalView, publicCatalog, submitIntake } from "@/lib/intake";
-import { handleLinq, processMessages, queueMaintenanceAlert, queueMessage, queueUpdate } from "@/lib/messages";
+import { handleTwilioSms, handleTwilioStatus, processMessages, queueMaintenanceAlert, queueMessage, queueUpdate } from "@/lib/messages";
+import { handleTwilioVoice } from "@/lib/twilio";
 import { paymentPurposes, type Profile } from "@/lib/model";
 import { exportRecords, fileDownload, importRecords, inviteTeam, processScheduledRecords, publishUpdates,
   recordDetails, shareRecord, teamDirectory, uploadFile } from "@/lib/operations";
@@ -126,7 +127,9 @@ async function handlePost(request:Request, path:string[]) {
     if (payload.length > 128000) throw new AppError("Request too large.",413);
     return appResponse({status:await handleStripeWebhook(payload,request.headers.get("stripe-signature") ?? "")});
   }
-  if (action === "webhooks/linq") return appResponse(await handleLinq(request));
+  if (action === "webhooks/twilio/sms") return handleTwilioSms(request);
+  if (action === "webhooks/twilio/status") return handleTwilioStatus(request);
+  if (action === "webhooks/twilio/voice") return handleTwilioVoice(request);
   sameOrigin(request);
   if (action === "file") {
     const form = await request.formData();

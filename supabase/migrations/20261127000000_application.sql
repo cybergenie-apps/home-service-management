@@ -179,7 +179,7 @@ create table public.app_messages (
   recipient text not null,
   subject text not null,
   body text not null check (length(body) between 1 and 4000),
-  status text not null default 'queued' check (status in ('queued','sending','sent','delivered','retry','failed','suppressed','simulated','received')),
+  status text not null default 'queued' check (status in ('queued','sending','unconfirmed','sent','delivered','retry','failed','suppressed','simulated','received')),
   due_at timestamptz not null default now(),
   leased_at timestamptz,
   provider_id text,

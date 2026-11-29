@@ -1,6 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { readFileSync, mkdirSync } from "node:fs";
-import { createHmac, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { definition } from "../../lib/definition";
 import type { AppRecord } from "../../lib/model";
 import { localInput } from "../../lib/validation";
@@ -295,7 +295,7 @@ testWithGuest("category workflow from public form to a persisted outcome",async 
 test("signed webhook boundary and local outbox reject unauthorized calls",async ({page}) => {
   const badPayment = await page.request.post("/api/webhooks/stripe",{data:{id:"fixture"}});
   expect(badPayment.status()).toBe(400);
-  const badText = await page.request.post("/api/webhooks/linq",{data:{id:"fixture"}});
+  const badText = await page.request.post("/api/webhooks/twilio/sms",{form:{MessageSid:"fixture"}});
   expect(badText.status()).toBe(400);
   expect((await page.request.get("/api/cron")).status()).toBe(401);
   await signIn(page);
@@ -304,24 +304,6 @@ test("signed webhook boundary and local outbox reject unauthorized calls",async 
   expect((await processed.json()).claimed).toBeGreaterThan(0);
 });
 
-
-test("signed Linq opt-out suppresses later texts without contacting a carrier",async ({page}) => {
-  const body = JSON.stringify({event_id:"evt_fixture_"+randomUUID(),event_type:"message.received",
-    data:{from:"+14155550101",parts:[{type:"text",value:"STOP"}]}});
-  const timestamp = String(Math.floor(Date.now()/1000));
-  const signed = createHmac("sha256",process.env.LINQ_WEBHOOK_SECRET!).update(timestamp+"."+body).digest("hex");
-  const delivered = await page.request.post("/api/webhooks/linq",{data:body,
-    headers:{"content-type":"application/json","x-webhook-timestamp":timestamp,"x-webhook-signature":signed}});
-  expect(delivered.ok(),await delivered.text()).toBeTruthy();
-  expect((await delivered.json()).next).toBe("opted_out");
-  await signIn(page);
-  const id = definition.slug==="tour-booking" ? fixture.ids.offer : definition.slug==="studio-booking" ?
-    fixture.ids.otherRecord : fixture.ids.primary;
-  if (definition.slug==="tour-booking" || definition.slug==="studio-booking") return;
-  const result=await page.request.post("/api/message",{data:{id,channel:"sms",subject:"Synthetic update",body:"Test only."}});
-  expect(result.status()).toBe(409);
-  expect((await result.json()).code).toBe("CONSENT");
-});
 
 test("dispatch board shows scheduled visits by technician",async ({page}) => {
   await signIn(page);

@@ -1,3 +1,4 @@
+import { prepareTwilioSms, submitTwilioSms } from "../lib/twilio";
 import { checkedSteps, checklistTitles } from "../lib/service-checklist";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -86,4 +87,58 @@ test("dispatch groups jobs by technician", async () => {
     created_at:"2026-11-27T08:00:00Z",updated_at:"2026-11-27T08:00:00Z",...row,
   })) as import("../lib/model").AppRecord[];
   assert.deepEqual(byTechnician(dispatchJobs(records,"2026-12-01","America/Los_Angeles"),"t").map(row=>row.id),["new"]);
+});
+
+test("Twilio sends a form request and separates accepted, retryable, and unknown results", async (t) => {
+  const environment = {
+    APP_URL: "https://example.invalid",
+    TWILIO_ACCOUNT_SID: "AC" + "0".repeat(32),
+    TWILIO_AUTH_TOKEN: "synthetic-webhook-token",
+    TWILIO_API_KEY: "SK" + "0".repeat(32),
+    TWILIO_API_SECRET: "synthetic-api-secret",
+    TWILIO_PHONE_NUMBER: "+14155550120",
+  };
+  const previous = Object.fromEntries(Object.keys(environment).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, environment);
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  const job = {
+    id: "54fa5f34-1ccb-47c1-8a91-939f98a43607",
+    recipient: "+14155550113",
+    body: "A & B. Reply STOP to opt out.",
+  };
+  assert.throws(() => prepareTwilioSms({ ...job, body: "x".repeat(1601) }), /1,600 characters/);
+  const message = prepareTwilioSms(job);
+  const sid = "SM" + "1".repeat(32);
+  let response: Response | Error = Response.json({ sid, status: "queued" }, { status: 201 });
+  const fetchMock = t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    assert.equal(url, "https://api.twilio.com/2010-04-01/Accounts/" + environment.TWILIO_ACCOUNT_SID + "/Messages.json");
+    assert.equal(init.method, "POST");
+    assert.equal(new Headers(init.headers).get("Authorization"),
+      "Basic " + Buffer.from(environment.TWILIO_API_KEY + ":" + environment.TWILIO_API_SECRET).toString("base64"));
+    assert.deepEqual(Object.fromEntries(new URLSearchParams(String(init.body))), {
+      From: environment.TWILIO_PHONE_NUMBER,
+      To: job.recipient,
+      Body: job.body,
+      StatusCallback: environment.APP_URL + "/api/webhooks/twilio/status?job=" + job.id,
+    });
+    if (response instanceof Error) throw response;
+    return response;
+  });
+
+  assert.deepEqual(await submitTwilioSms(message), { status: "sent", id: sid, error: null });
+  response = new Response(null, { status: 429 });
+  assert.equal((await submitTwilioSms(message)).status, "retry");
+  response = new Response(null, { status: 400 });
+  assert.equal((await submitTwilioSms(message)).status, "failed");
+  response = new Response(null, { status: 503 });
+  assert.equal((await submitTwilioSms(message)).status, "unconfirmed");
+  response = new Error("Synthetic connection failure");
+  assert.equal((await submitTwilioSms(message)).status, "unconfirmed");
+  assert.equal(fetchMock.mock.callCount(), 5);
 });
