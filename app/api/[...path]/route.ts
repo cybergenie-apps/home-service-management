@@ -1,5 +1,6 @@
 import { changeWorkHours,exportWorkHours,workHours } from "@/lib/work-hours";
 import { jobHistory,jobHistoryRecord } from "@/lib/job-history";
+import { restoreConfiguration } from "@/lib/restore-configuration";
 import { changeHomeCredit,listHomeCredits } from "@/lib/home-credit";
 import { readDocumentSnapshot } from "@/lib/document-snapshot";
 import { businessReport } from "@/lib/business-report";
@@ -200,6 +201,10 @@ async function handlePost(request:Request, path:string[]) {
       return appResponse(must(await admin().rpc("app_link_home_job_site",{p_actor:profile.id,p_job:body.id,p_version:body.version})));
     }
     case "jobs/hours": return appResponse(await changeWorkHours(profile,input));
+    case "configuration/restore": {
+      const body=parse(z.object({id:uuid,version:z.number().int().positive()}),input);
+      return appResponse(await restoreConfiguration(profile,body.id,body.version));
+    }
     case "jobs/tasks": return appResponse(await changeFieldTask(profile,input));
     case "jobs/clock": return appResponse(await clockWork(profile,input));
     case "jobs/material": return appResponse(await recordJobMaterial(profile,input));

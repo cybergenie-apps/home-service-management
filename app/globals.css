@@ -163,6 +163,42 @@ small { font-size:.8rem; color:var(--muted); }
 .line-editor>.button { justify-self:start; }
 
 .workspace-shell { min-height:100dvh; display:grid;grid-template-columns:242px minmax(0,1fr); }
+.workspace-shell[data-theme="dark"] {
+  color-scheme:dark;
+  --ink:#eef6f0;
+  --muted:#b5c8bd;
+  --line:#436056;
+  --wash:#283b33;
+  --surface:#20322b;
+  --paper:#172620;
+  --dark:#10201a;
+  --accent:#a3e5cd;
+  --shadow:0 6px 20px rgb(0 0 0 / 15%);
+  background:var(--paper);
+  color:var(--ink);
+}
+.workspace-shell[data-theme="dark"] :is(.workspace-header,.record-dialog,.button.subtle,.tab-list button) { background:var(--surface); }
+.workspace-shell[data-theme="dark"] :is(th,.drawer-header,.drawer-footer,.week-day.today,button.feed-item:hover,tbody tr:hover) { background:var(--wash); }
+.workspace-shell[data-theme="dark"] :is(input:not([type=checkbox]):not([type=radio]):not([type=file]),select,textarea) {
+  background:var(--paper); border-color:var(--line);
+}
+.workspace-shell[data-theme="dark"] :is(.button.subtle:hover:not(:disabled),.button.quiet:hover,.tab-list button.selected) {
+  background:var(--wash); border-color:#6b9283; color:var(--ink);
+}
+.workspace-shell[data-theme="dark"] :is(.feature-icon,.record-mark,.calendar-event) {
+  background:#294438; border-color:#466b5c; color:#a3e5cd;
+}
+.workspace-shell[data-theme="dark"] .button.primary { color:#142921; }
+.workspace-shell[data-theme="dark"] .status { color:#e0eee7; background:#374e43; }
+.workspace-shell[data-theme="dark"] .status.calm { color:#baeed1; background:#294c3d; }
+.workspace-shell[data-theme="dark"] .status.warm { color:#ffe0a6; background:#55442a; }
+.workspace-shell[data-theme="dark"] .status.alert { color:#ffc6be; background:#5c3734; }
+.workspace-shell[data-theme="dark"] .notice { color:#d2f4e5; background:#294b3e; border-color:#497460; }
+.workspace-shell[data-theme="dark"] .notice.error { color:#ffd0c9; background:#56322f; border-color:#7b4f48; }
+.workspace-shell[data-theme="dark"] .required { color:#ffb8ad; }
+.workspace-shell[data-theme="dark"] :focus-visible { outline-color:#a3e5cd; }
+.workspace-shell[data-theme="dark"] ::placeholder { color:var(--muted); }
+.workspace-shell[data-theme="dark"] .search-box input:not([type=checkbox]) { background:transparent; border:0; }
 .sidebar { background:var(--dark); color:#eef5f0; display:flex;flex-direction:column;position:sticky;top:0;height:100dvh; z-index:6; width:242px; }
 .side-product { padding:16px 14px 13px;border-bottom:1px solid #345046; }
 .side-product small,.sidebar-footer small { color:#b1c7bb; }

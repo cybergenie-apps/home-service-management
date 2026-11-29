@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
+import { Moon,Sun } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { definition } from "@/lib/definition";
 import type { AppDefinition, AppRecord, Conversion, Entity, Profile, RecordDraft } from "@/lib/model";
@@ -36,12 +37,14 @@ export function Workspace() {
   const [showOlder,setShowOlder] = useState(false);
   const [limit,setLimit] = useState(35);
   const [update,setUpdate] = useState("");
+  const [dark,setDark]=useState(false);
 
   useEffect(() => {
     let active = true;
     requestJson<WorkspaceData>("workspace").then((value) => {
       if (!active) return;
       setData(value);
+      try {setDark(localStorage.getItem("home-service-appearance-"+value.profile.id)==="dark");} catch {}
       const target = new URLSearchParams(window.location.search).get("record");
       const record = value.records.find(({id}) => id === target);
       if (record) {setScreen(record.kind);setEditing({key:record.id,kind:record.kind,record});}
@@ -116,7 +119,12 @@ export function Workspace() {
     {id:"configure",label:"Settings"},
   ];
 
-  return <div className="workspace-shell">
+  function toggleAppearance() {
+    setDark(!dark);
+    try {localStorage.setItem("home-service-appearance-"+profile.id,dark?"light":"dark");} catch {}
+  }
+
+  return <div className="workspace-shell" data-theme={dark?"dark":"light"}>
     {nav ? <button type="button" className="nav-shade" onClick={() => setNav(false)} aria-label="Close menu"/>:null}
     <aside className={"sidebar"+(nav?" open":"")}>
       <Link className="side-product" href="/">
@@ -166,6 +174,9 @@ export function Workspace() {
           <Glyph name="menu"/></button><span>Workspace</span><Glyph name="chevron" size={13}/><strong>{screenName}</strong></div>
         <div className="header-actions">
           {mode === "demo" ? <span className="environment"><span/>Local demo</span> : null}
+          <button type="button" className="button subtle small icon" aria-pressed={dark} aria-label="Dark workspace appearance"
+            title={dark?"Switch to light appearance":"Switch to dark appearance"} onClick={toggleAppearance}>
+            {dark?<Sun size={16} aria-hidden="true"/>:<Moon size={16} aria-hidden="true"/>}</button>
           <Link className="button subtle small" href="/request">Public page <Glyph name="right" size={15}/></Link>
         </div>
       </header>

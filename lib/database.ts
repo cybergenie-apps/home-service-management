@@ -6,7 +6,7 @@ type Failure = { message: string; code?: string; details?: string };
 export function must<T>(result: {data:T; error:Failure|null}): T {
   const { data, error } = result;
   if (!error) return data;
-  const match = /^(CAPACITY|STALE|SCHEDULE|HOLD_EXPIRED|CREDIT|PAYMENT|RATE_LIMIT|ACCESS|CHECKLIST):\s*(.*)/.exec(error.message);
+  const match = /^(CAPACITY|STALE|SCHEDULE|HOLD_EXPIRED|CREDIT|PAYMENT|RATE_LIMIT|ACCESS|CHECKLIST|DEPENDENCY|ATTACHMENT):\s*(.*)/.exec(error.message);
   if (match) throw new AppError(match[2],match[1] === "RATE_LIMIT" ? 429 : match[1] === "ACCESS" ? 403 : 409,match[1]);
   if (error.code === "23505") throw new AppError("This operation already exists. Refresh and try again.",409,"DUPLICATE");
   if (error.code === "23503") throw new AppError("A linked record is no longer available.",409,"REFERENCE");
