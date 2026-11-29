@@ -1,4 +1,4 @@
-import { prepareTwilioSms, submitTwilioSms } from "../lib/twilio";
+import { prepareTwilioSms, submitTwilioSms, twilioInboundMessageTime } from "../lib/twilio";
 import { checkedSteps, checklistTitles } from "../lib/service-checklist";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -141,4 +141,48 @@ test("Twilio sends a form request and separates accepted, retryable, and unknown
   response = new Error("Synthetic connection failure");
   assert.equal((await submitTwilioSms(message)).status, "unconfirmed");
   assert.equal(fetchMock.mock.callCount(), 5);
+});
+
+test("Twilio consent uses the verified inbound Message resource time", async (t) => {
+  const environment = {
+    INTEGRATIONS_MODE: "live",
+    TWILIO_ACCOUNT_SID: "AC" + "0".repeat(32),
+    TWILIO_AUTH_TOKEN: "synthetic-webhook-token",
+    TWILIO_API_KEY: "SK" + "0".repeat(32),
+    TWILIO_API_SECRET: "synthetic-api-secret",
+    TWILIO_PHONE_NUMBER: "+14155550120",
+  };
+  const previous = Object.fromEntries(Object.keys(environment).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, environment);
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  const message = {
+    sid: "SM" + "1".repeat(32),
+    account_sid: environment.TWILIO_ACCOUNT_SID,
+    direction: "inbound",
+    from: "+14155550113",
+    to: environment.TWILIO_PHONE_NUMBER,
+    date_created: "Sun, 29 Nov 2026 10:25:00 +0000",
+  };
+  let response = Response.json(message);
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    assert.equal(url, "https://api.twilio.com/2010-04-01/Accounts/" + message.account_sid + "/Messages/" + message.sid + ".json");
+    assert.equal(init.method ?? "GET", "GET");
+    assert.equal(new Headers(init.headers).get("Authorization"),
+      "Basic " + Buffer.from(environment.TWILIO_API_KEY + ":" + environment.TWILIO_API_SECRET).toString("base64"));
+    return response;
+  });
+
+  assert.equal(await twilioInboundMessageTime(message.sid, message.from), "2026-11-29T10:25:00.000Z");
+  response = Response.json({ ...message, to: "+14155550121" });
+  assert.equal(await twilioInboundMessageTime(message.sid, message.from), null);
+  response = Response.json({ ...message, date_created: null });
+  assert.equal(await twilioInboundMessageTime(message.sid, message.from), null);
+  response = new Response(null, { status: 503 });
+  assert.equal(await twilioInboundMessageTime(message.sid, message.from), null);
 });

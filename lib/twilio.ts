@@ -23,25 +23,33 @@ function twilioLine() {
   return { accountSid, phone, authToken };
 }
 
-export function prepareTwilioSms(job: { id: string; recipient: string; body: string }) {
-  const { accountSid, phone } = twilioLine();
+function twilioMessagesApi(accountSid: string) {
   const key = process.env.TWILIO_API_KEY?.trim();
   const secret = process.env.TWILIO_API_SECRET?.trim();
   if (!key || !/^SK[0-9a-f]{32}$/i.test(key) || !secret) {
-    throw new AppError("Set the Twilio API key SID and secret before sending SMS.", 503, "CONFIG");
+    throw new AppError("Set the Twilio API key SID and secret to use SMS.", 503, "CONFIG");
   }
+  return {
+    url: "https://api.twilio.com/2010-04-01/Accounts/" + accountSid + "/Messages",
+    authorization: "Basic " + Buffer.from(key + ":" + secret).toString("base64"),
+  };
+}
+
+export function prepareTwilioSms(job: { id: string; recipient: string; body: string }) {
+  const { accountSid, phone } = twilioLine();
+  const { url, authorization } = twilioMessagesApi(accountSid);
   if (!phonePattern.test(job.recipient)) throw new AppError("Use a valid mobile number for SMS.");
   if (job.body.length > smsBodyLimit) throw new AppError("SMS can contain up to 1,600 characters.");
 
   const callback = new URL("/api/webhooks/twilio/status", appOrigin());
   callback.searchParams.set("job", job.id);
   return {
-    url: "https://api.twilio.com/2010-04-01/Accounts/" + accountSid + "/Messages.json",
+    url: url + ".json",
     init: {
       method: "POST",
       redirect: "error",
       headers: {
-        Authorization: "Basic " + Buffer.from(key + ":" + secret).toString("base64"),
+        Authorization: authorization,
         "Content-Type": "application/x-www-form-urlencoded",
       },
       body: new URLSearchParams({
@@ -49,6 +57,37 @@ export function prepareTwilioSms(job: { id: string; recipient: string; body: str
       }),
     } satisfies RequestInit,
   };
+}
+
+export async function twilioInboundMessageTime(messageSid: string, from: string): Promise<string | null> {
+  const mode = integrationsMode();
+  if (mode === "demo") return new Date().toISOString();
+  if (mode !== "live" || !isTwilioMessageSid(messageSid)) return null;
+
+  try {
+    const { accountSid, phone } = twilioLine();
+    const { url, authorization } = twilioMessagesApi(accountSid);
+    const response = await fetch(url + "/" + messageSid + ".json", {
+      headers: { Authorization: authorization },
+      redirect: "error",
+      signal: AbortSignal.timeout(2500),
+    });
+    if (!response.ok) return null;
+    const message = await response.json() as {
+      sid?: string;
+      account_sid?: string;
+      direction?: string;
+      from?: string;
+      to?: string;
+      date_created?: string;
+    } | null;
+    if (message?.sid !== messageSid || message.account_sid !== accountSid ||
+        message.direction !== "inbound" || message.from !== from || message.to !== phone) return null;
+    const receivedAt = typeof message.date_created === "string" ? Date.parse(message.date_created) : NaN;
+    return Number.isFinite(receivedAt) ? new Date(receivedAt).toISOString() : null;
+  } catch {
+    return null;
+  }
 }
 
 type SmsSubmission = {

@@ -29,6 +29,44 @@ const unauthorized = await guest.rpc("app_save_record",{p_actor:null,p_row:{id:r
 assert.ok(unauthorized.error,"Authenticated customers cannot directly invoke privileged mutation.");
 console.log("✓ Migrations, authentication, row access, and restricted RPCs");
 
+{
+  const phone = "+14155550116";
+  const initialStop = "2026-11-27T10:00:00Z";
+  const event = (active:boolean, occurredAt:string|null) => ({
+    p_phone:phone, p_message_sid:"SM"+randomUUID().replaceAll("-",""), p_active:active, p_occurred_at:occurredAt,
+  });
+  const start = event(false,"2026-11-27T10:01:00Z");
+  const olderStop = event(true,initialStop);
+  const sameSecondStop = event(true,start.p_occurred_at);
+  const sameSecondStart = event(false,start.p_occurred_at);
+  const verifiedStart = event(false,"2026-11-27T10:02:00Z");
+  const unverifiedStart = event(false,null);
+  const apply = async (value: ReturnType<typeof event>) => must(await db.rpc("app_apply_twilio_sms_consent",value));
+  const active = async () => first(must(await db.from("app_sms_opt_out").select("active").eq("phone",phone).single())).active;
+  try {
+    must(await db.from("app_sms_opt_out").insert({phone,recorded_at:initialStop}));
+    assert.equal(await active(),true,"Existing opt-outs are active.");
+    assert.ok((await guest.rpc("app_apply_twilio_sms_consent",start)).error);
+    assert.ok((await db.rpc("app_apply_twilio_sms_consent",unverifiedStart)).error);
+    await apply(start);
+    assert.equal(await active(),false,"A newer verified START lifts the Twilio block.");
+    await apply(olderStop);
+    assert.equal(await active(),false,"An older STOP cannot clear newer re-consent.");
+    await Promise.all([apply(sameSecondStop),apply(sameSecondStart)]);
+    assert.equal(await active(),true,"STOP wins a tie between events in the same second.");
+    await apply(start);
+    assert.equal(await active(),true,"Retrying the same START cannot undo a later STOP.");
+    await apply(verifiedStart);
+    await apply(sameSecondStop);
+    assert.equal(await active(),false,"Retrying the same STOP preserves newer re-consent.");
+  } finally {
+    must(await db.from("app_sms_opt_out").delete().eq("phone",phone));
+    must(await db.from("app_provider_events").delete().eq("provider","twilio_sms_consent")
+      .in("id",[start,olderStop,sameSecondStop,sameSecondStart,verifiedStart,unverifiedStart].map(({p_message_sid}) => p_message_sid)));
+  }
+  console.log("✓ Twilio consent ordering, duplicate events, and access checks");
+}
+
 const resource = first(must(await db.from("app_records").insert({kind:"resource",title:"Synthetic race room",
   status:"active",data:{capacity:1}}).select("*").single()) as AppRecord|null);
 const idA = randomUUID();
