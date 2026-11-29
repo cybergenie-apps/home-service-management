@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import twilio from "twilio";
 import { admin, appOrigin, first, integrationsMode, must } from "../../lib/database";
+import { processMessages } from "../../lib/messages";
 
 const fixture = JSON.parse(readFileSync("artifacts/demo.json", "utf8")) as {
   ids: Record<string, string>;
@@ -76,6 +77,9 @@ test("Twilio STOP blocks SMS and verified START preserves the app consent requir
     await receive(nextStop, "OPTOUT");
     await receive(start, "START", { OptOutType: "START" });
     await expectBlocked();
+    await processMessages();
+    const pendingText = first(must(await db.from("app_messages").select("status").eq("record_id",recordId).single()));
+    expect(pendingText.status).toBe("suppressed");
   } finally {
     must(await db.from("app_messages").delete().eq("record_id",recordId));
     must(await db.from("app_records").delete().eq("id",recordId));

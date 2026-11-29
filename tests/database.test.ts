@@ -41,6 +41,7 @@ console.log("✓ Migrations, authentication, row access, and restricted RPCs");
   const sameSecondStart = event(false,start.p_occurred_at);
   const verifiedStart = event(false,"2026-11-27T10:02:00Z");
   const unverifiedStart = event(false,null);
+  const unverifiedStop = event(true,null);
   const apply = async (value: ReturnType<typeof event>) => must(await db.rpc("app_apply_twilio_sms_consent",value));
   const active = async () => first(must(await db.from("app_sms_opt_out").select("active").eq("phone",phone).single())).active;
   try {
@@ -59,10 +60,12 @@ console.log("✓ Migrations, authentication, row access, and restricted RPCs");
     await apply(verifiedStart);
     await apply(sameSecondStop);
     assert.equal(await active(),false,"Retrying the same STOP preserves newer re-consent.");
+    await apply(unverifiedStop);
+    assert.equal(await active(),true,"STOP still blocks texts when Twilio message lookup is unavailable.");
   } finally {
     must(await db.from("app_sms_opt_out").delete().eq("phone",phone));
     must(await db.from("app_provider_events").delete().eq("provider","twilio_sms_consent")
-      .in("id",[start,olderStop,sameSecondStop,sameSecondStart,verifiedStart,unverifiedStart].map(({p_message_sid}) => p_message_sid)));
+      .in("id",[start,olderStop,sameSecondStop,sameSecondStart,verifiedStart,unverifiedStart,unverifiedStop].map(({p_message_sid}) => p_message_sid)));
   }
   console.log("✓ Twilio consent ordering, duplicate events, and access checks");
 }

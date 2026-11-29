@@ -54,6 +54,8 @@ For a first install, create a new Supabase project. The migration files in `supa
 
 The app requires recorded contact consent at queueing and delivery. STOP blocks future texts even when the sender has no matching record. A signed Advanced Opt-Out `START` event with a newer verified Twilio receive time lifts the carrier-related block. The contact's own consent setting still applies. If Twilio reports STOP and START in the same second, STOP wins. If the app cannot verify a START, the block stays active. Confirm message read access and check the webhook delivery in the Twilio Console before retrying.
 
+Enable retries for temporary server errors on the incoming SMS webhook. If you configure retry behavior in the webhook URL, append `#rc=2&rp=ct,rt,5xx` there. Keep `APP_URL` set to the HTTPS origin. [Twilio webhook retries](https://www.twilio.com/docs/usage/webhooks/webhooks-connection-overrides#retry-policy)
+
 Keep SMS within 1,600 characters including the link and opt-out text. Twilio acceptance is shown as **Sent**. Signed callbacks update that entry to **Delivered** or **Failed** when available. If acceptance is unconfirmed, check the Twilio Messaging logs before sending again. Replies attach to the most recent record that texted the number. First-contact texts without a prior outbound record are visible in Twilio's message logs.
 
 ### Initial setup links
