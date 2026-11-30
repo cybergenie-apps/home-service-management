@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import twilio from "twilio";
 import { admin, appOrigin, first, integrationsMode, must } from "../../lib/database";
-import { definition } from "../../lib/definition";
+import { processMessages } from "../../lib/messages";
 
 const fixture = JSON.parse(readFileSync("artifacts/demo.json", "utf8")) as {
   ids: Record<string, string>;
@@ -23,32 +23,70 @@ async function postTwilio(page: Page, path: string, values: Record<string, strin
   return page.request.post(path, { form, headers: { "X-Twilio-Signature": signature } });
 }
 
-test("a signed Twilio STOP is recorded and blocks new texts", async ({ page }) => {
+test("Twilio STOP blocks SMS and verified START preserves the app consent requirement", async ({ page }) => {
   const db = demoDatabase();
-  const phone = "+14155550101";
-  const reply = await postTwilio(page, "/api/webhooks/twilio/sms", {
-    MessageSid: newSid("SM"),
-    From: phone,
-    To: process.env.TWILIO_PHONE_NUMBER!,
-    Body: "STOP",
+  const phone = "+14155550119";
+  const customerId = randomUUID();
+  const recordId = randomUUID();
+  const sms = { From: phone, To: process.env.TWILIO_PHONE_NUMBER! };
+  const stop = newSid("SM");
+  const start = newSid("SM");
+  const nextStop = newSid("SM");
+  const sample = first(must(await db.from("app_records").select("kind,status").eq("id",fixture.ids.otherRecord).single()));
+  const queueText = () => page.request.post("/api/message", {
+    data: { id: recordId, channel: "sms", subject: "Synthetic update", body: "Test only.", link: false },
   });
-  expect(reply.ok(), await reply.text()).toBeTruthy();
-  expect(reply.headers()["content-type"]).toContain("text/xml");
-  expect(await reply.text()).toContain("<Response/>");
-  const optOut = first(must(await db.from("app_sms_opt_out").select("phone").eq("phone", phone).single()));
-  expect(optOut.phone).toBe(phone);
+  const expectBlocked = async () => {
+    const result = await queueText();
+    expect(result.status()).toBe(409);
+    expect((await result.json()).code).toBe("CONSENT");
+  };
+  const receive = async (messageSid: string, body: string, keyword: Record<string,string> = {}) => {
+    const result = await postTwilio(page, "/api/webhooks/twilio/sms", { ...sms, MessageSid: messageSid, Body: body, ...keyword });
+    expect(result.ok(), await result.text()).toBeTruthy();
+    expect(result.headers()["content-type"]).toContain("text/xml");
+    expect(await result.text()).toContain("<Response/>");
+  };
+  const contactConsent = (consent: boolean) => ({ phone, sms_consent: consent });
 
-  if (definition.slug === "tour-booking" || definition.slug === "studio-booking") return;
-  await page.goto("/sign-in");
-  await page.getByLabel("Email", { exact: true }).fill(fixture.ownerEmail);
-  await page.getByLabel("Password", { exact: true }).fill(fixture.password);
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Overview", exact: true })).toBeVisible({ timeout: 30000 });
-  const result = await page.request.post("/api/message", {
-    data: { id: fixture.ids.primary, channel: "sms", subject: "Synthetic update", body: "Test only." },
-  });
-  expect(result.status()).toBe(409);
-  expect((await result.json()).code).toBe("CONSENT");
+  try {
+    must(await db.from("app_records").insert({ id:customerId,kind:"customer",title:"SMS consent test contact",
+      status:"active",data:contactConsent(true) }));
+    must(await db.from("app_records").insert({ id:recordId,kind:sample.kind,title:"SMS consent test record",
+      status:sample.status,customer_id:customerId,location_id:fixture.ids.site }));
+    await receive(stop, "STOP", { OptOutType: "STOP" });
+    const optOut = first(must(await db.from("app_sms_opt_out").select("active").eq("phone",phone).single()));
+    expect(optOut.active).toBe(true);
+
+    await page.goto("/sign-in");
+    await page.getByLabel("Email", { exact: true }).fill(fixture.ownerEmail);
+    await page.getByLabel("Password", { exact: true }).fill(fixture.password);
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Overview", exact: true })).toBeVisible({ timeout: 30000 });
+    await expectBlocked();
+    await receive(newSid("SM"), "START");
+    await expectBlocked();
+
+    must(await db.from("app_records").update({ data:contactConsent(false) }).eq("id",customerId));
+    await receive(start, "START", { OptOutType: "START" });
+    await expectBlocked();
+    must(await db.from("app_records").update({ data:contactConsent(true) }).eq("id",customerId));
+    const queued = await queueText();
+    expect(queued.status(), await queued.text()).toBe(201);
+
+    await receive(nextStop, "OPTOUT");
+    await receive(start, "START", { OptOutType: "START" });
+    await expectBlocked();
+    await processMessages();
+    const pendingText = first(must(await db.from("app_messages").select("status").eq("record_id",recordId).single()));
+    expect(pendingText.status).toBe("suppressed");
+  } finally {
+    must(await db.from("app_messages").delete().eq("record_id",recordId));
+    must(await db.from("app_records").delete().eq("id",recordId));
+    must(await db.from("app_records").delete().eq("id",customerId));
+    must(await db.from("app_sms_opt_out").delete().eq("phone",phone));
+    must(await db.from("app_provider_events").delete().eq("provider","twilio_sms_consent").in("id",[stop,start,nextStop]));
+  }
 });
 
 test("signed Twilio callbacks settle delivery once and attach replies to the record", async ({ page }) => {

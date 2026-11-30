@@ -5,7 +5,7 @@ import { newToken, tokenHash } from "./intake";
 import type { AppRecord, MessageRow, Profile } from "./model";
 import { labelFor, stringValue } from "./model";
 import { assertOperator, assertReader, definition, recordById } from "./records";
-import { isTwilioMessageSid, prepareTwilioSms, readTwilioWebhook, smsBodyLimit, submitTwilioSms, twilioXml, unconfirmedSmsNote } from "./twilio";
+import { isTwilioMessageSid, prepareTwilioSms, readTwilioWebhook, smsBodyLimit, submitTwilioSms, twilioInboundMessageTime, twilioXml, unconfirmedSmsNote } from "./twilio";
 import { AppError, e164, parse, uuid } from "./validation";
 
 export async function queueMessage(
@@ -26,7 +26,7 @@ export async function queueMessage(
   if (!recipient) throw new AppError("This contact has no " + (input.channel === "email" ? "email." : "mobile number."));
   if (input.channel === "sms") {
     if (contact.data.sms_consent !== true) throw new AppError("Record the customer’s SMS opt-in first.",409,"CONSENT");
-    const blocked = must(await db.from("app_sms_opt_out").select("phone").eq("phone",phone).maybeSingle());
+    const blocked = must(await db.from("app_sms_opt_out").select("phone").eq("phone",phone).eq("active",true).maybeSingle());
     if (blocked) throw new AppError("This number opted out of SMS.",409,"CONSENT");
   }
   const snapshot=input.channel==="email"?await collectDocument(row):null;
@@ -110,7 +110,7 @@ type Delivery = {
 async function deliver(job: MessageRow): Promise<Delivery | null> {
   const db = admin();
   if (job.channel === "sms") {
-    const blocked = must(await db.from("app_sms_opt_out").select("phone").eq("phone",job.recipient).maybeSingle());
+    const blocked = must(await db.from("app_sms_opt_out").select("phone").eq("phone",job.recipient).eq("active",true).maybeSingle());
     const record = await recordById(db,job.record_id);
     const contact = record.customer_id && await recordById(db,record.customer_id);
     if (blocked || !contact || contact.data.sms_consent !== true || e164(stringValue(contact.data.phone)) !== job.recipient) {
@@ -184,11 +184,20 @@ export async function handleTwilioSms(request: Request) {
   const phone = e164(fields.From ?? "");
   const body = fields.Body ?? "";
   if (!phone) return twilioXml("<Response/>");
-  const optedOut = fields.OptOutType === "STOP" || /^(STOP|STOPALL|UNSUBSCRIBE|CANCEL|END|QUIT)$/i.test(body.trim());
-  if (!body.trim() && !optedOut) return twilioXml("<Response/>");
+  const optedOut = fields.OptOutType === "STOP" || /^(STOP|STOPALL|UNSUBSCRIBE|CANCEL|END|QUIT|REVOKE|OPTOUT)$/i.test(body.trim());
+  const optedBackIn = !optedOut && fields.OptOutType === "START";
+  if (!body.trim() && !optedOut && !optedBackIn) return twilioXml("<Response/>");
 
   const db = admin();
-  if (optedOut) must(await db.from("app_sms_opt_out").upsert({ phone }));
+  if (optedOut || optedBackIn) {
+    const occurredAt = await twilioInboundMessageTime(fields.MessageSid, phone);
+    if (optedBackIn && !occurredAt) {
+      throw new AppError("Could not verify the Twilio opt-in. Check the message read permission and retry delivery.", 503, "PROVIDER");
+    }
+    must(await db.rpc("app_apply_twilio_sms_consent", {
+      p_phone: phone, p_message_sid: fields.MessageSid, p_active: optedOut, p_occurred_at: occurredAt,
+    }));
+  }
   if (body.trim()) {
     const match = must(await db.from("app_messages").select("record_id")
       .eq("channel", "sms").eq("recipient", phone).in("status", ["sent", "delivered"])
@@ -198,7 +207,7 @@ export async function handleTwilioSms(request: Request) {
         record_id: match.record_id,
         channel: "sms",
         recipient: phone,
-        subject: optedOut ? "SMS opt-out" : "Text reply",
+        subject: optedOut ? "SMS opt-out" : optedBackIn ? "SMS re-opt-in" : "Text reply",
         body: body.slice(0, smsBodyLimit),
         status: "received",
         provider_id: fields.MessageSid,
