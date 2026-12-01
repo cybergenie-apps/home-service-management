@@ -21,15 +21,17 @@ Use this path when you want an online installation. Set up the cloud accounts, c
 
 ### Accounts for a hosted installation
 
-| Account | What to prepare |
-|---|---|
-| GitHub | Access to this repository or your own fork, with permission to import it into Vercel. |
-| Vercel | An account and project for this installation. Use Pro or Enterprise to deploy the configured five-minute cron schedule for messages and reminders. |
-| Supabase | A separate project per installation with Postgres, Auth, and Storage. Use a PostgreSQL 17 project or a supported later major version. Set the Auth site URL and callback before inviting users. |
-| Resend and a domain you control | Verify the sending domain in Resend using your DNS provider. Create an API key for transactional messages, and configure Resend SMTP in Supabase Auth for sign-in links and invitations. |
-| Twilio, for live SMS or call forwarding | A business number with the capabilities you use. For SMS, prepare a registered sender where required and a Messaging Service with Advanced Opt-Out. |
-| Google Cloud | A Google OAuth client for this installation if you enable Google sign-in. Configure Google's authorized redirect URI exactly as shown in Supabase. |
-| Stripe, for optional online payments | One Stripe account per installation. Start with test keys and a test webhook. An operator connects the account and explicitly enables live payments after verification. |
+Set up Supabase and Vercel first. The owner setup sends an invitation through Supabase Auth. This guide uses Resend SMTP for that email and for later invitations and sign-in links. The separate Resend API key is for app email, such as updates and reminders.
+
+| Account | When you need it | What to prepare |
+| --- | --- | --- |
+| GitHub | **Required** for GitHub access and the Vercel Git import | Access to the source repository. To deploy through the CLI without a Git connection, see the Hobby instructions below. |
+| Vercel | **Required** for hosting with this guide | An account and project for this installation. Use Pro or Enterprise to deploy the configured five-minute cron schedule for messages and reminders. |
+| Supabase | **Required** for data and sign-in | A separate project per installation with Postgres, Auth, and Storage. Use a PostgreSQL 17 project or a supported later major version. Set the Auth site URL and callback before inviting users. |
+| Resend and a domain you control | **Required for the documented email setup** | Verify a sending domain. Configure Resend SMTP in Supabase Auth to deliver owner and team invitations and sign-in links. Add a Resend API key for live app email and notifications. |
+| Twilio | **Optional** for SMS or call forwarding | A business number with the capabilities you use. For SMS, prepare a registered sender where required and a Messaging Service with Advanced Opt-Out. |
+| Google Cloud | **Optional** for Google sign-in | A Google OAuth client for this installation if you enable Google sign-in. Configure Google's authorized redirect URI exactly as shown in Supabase. |
+| Stripe | **Optional** for online payments | One Stripe account per installation. Start with test keys and a test webhook. An operator connects the account and explicitly enables live payments after verification. |
 
 An agent may be able to guide setup while you create accounts, verify a domain, approve OAuth, or enter credentials yourself. Enter secrets directly in the appropriate dashboard or ignored environment file.
 
