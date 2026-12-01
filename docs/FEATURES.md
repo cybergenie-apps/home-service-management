@@ -2,6 +2,28 @@
 
 Self-hostable scheduling, estimates, dispatch, and invoicing for independent service businesses. Start with the synthetic demo in the [deployment guide](DEPLOY.md).
 
+## Contents
+
+- [Feature overview](#feature-overview)
+- [Daily work](#daily-work)
+- [Required checklists for service visits](#required-checklists-for-service-visits)
+- [Workflow screenshots](#workflow-screenshots)
+- [Shared features](#shared-features)
+- [How to verify](#how-to-verify)
+- [Workflow references](#workflow-references)
+- [Dispatch, service history and receipts](#dispatch-service-history-and-receipts)
+- [Job sites, equipment, projects and field access](#job-sites-equipment-projects-and-field-access)
+- [Labor and materials](#labor-and-materials)
+- [Dispatch, field work and billing](#dispatch-field-work-and-billing)
+- [Updated workflow screenshots](#updated-workflow-screenshots)
+- [Supported features](#supported-features)
+
+## Feature overview
+
+- **Quote the work**. Capture service requests, maintain a price book, and send estimates customers can approve from a link.
+- **Dispatch and complete visits**. Assign technicians, coordinate recurring jobs, and record tasks, photos, hours and parts in the field.
+- **Collect payment**. Issue invoices, apply offline receipts or credits, accept card payments and review balances.
+
 ## Daily work
 
 - Publish services and intake forms. Maintain customer, service address, and team records. Keep a price book for standard materials, labor, and services.
@@ -71,9 +93,7 @@ The browser suite follows a service request through estimate acceptance, dispatc
 
 ## Workflow references
 
-[Housecall Pro features](https://www.housecallpro.com/features/) · [Jobber features](https://www.getjobber.com/features/) · [Topline Pro plans](https://www.toplinepro.com/pricing) · [Launch27 features](https://www.launch27.com/pricing/) · [Jobber checklists](https://help.getjobber.com/en/articles/checklists/)
-
-The shared scope covers day-to-day first-party workflows. Vendor-operated marketplaces, live OTA and accounting sync, native mobile apps, payroll, and general-purpose website builders are separate products or integrations.
+See the [comparison with other tools](COMPARISON.md) for examples of where the workflows overlap.
 
 ## Dispatch, service history and receipts
 
@@ -168,3 +188,12 @@ Open **Activity** and choose multiple files. The existing 4 MB per-file and 20-a
 Use the appearance button in the workspace header to switch between light and dark. The preference is saved for this profile in this browser.
 
 ![The Home Service Ops workspace in dark appearance.](screenshots/dark-workspace.png)
+
+## Supported features
+
+- **Intake and estimating**. Public service and quote forms, published services, customer records and contact channels, reusable sites, equipment and projects, service price book, itemized estimates, taxes and fees, and customer approval.
+- **Dispatch and field work**. Daily technician board with rescheduling, protected visit slots, separate arrival windows, recurring plans, technician accounts with assigned-job access, snapshotted required service checklists, supplementary job tasks, mobile progress updates and work orders.
+- **Time and inventory**. Job timers, standalone hours, audited corrections, pay-period CSV, stocked parts, issue and return movements, transactional availability checks and restricted unit costs.
+- **Billing and history**. Stable estimate and invoice numbers, configurable prefixes and document settings, issued document snapshots, expiring customer links, invoice reminders, Stripe and offline receipts, receipt reversals, overpayment credits and allocations, service and payment history with scoped access.
+- **Workspace and reporting**. Typed custom fields, configurable stage labels, archived configuration restore, photo and PDF batch attachments, search by name, site, phone digits or document number, configurable appearance, personal dashboard order, date-filtered reporting and CSV exports.
+- **Access and communication**. Private staff workspace and scoped locations and roles, invite-based Supabase email or optional Google sign-in, responsive pages, expiring customer links, activity logs, private attachments, record-level access, Resend email, consent-based two-way Twilio SMS with delivery status and STOP/START, optional forwarding to a business phone, mapped CSV previews and exports, and local provider simulation.
