@@ -28,7 +28,15 @@ An agent may be able to guide setup while you create accounts, verify a domain, 
 
 The local demo uses the services on your computer and simulated provider traffic. For a small hosted installation, you can start with [Supabase Free](https://supabase.com/pricing) and use [Resend Free](https://resend.com/pricing?product=transactional) for eligible email volume. See the [README](../README.md#run-it-locally-or-deploy-it) for current quota links and the test options for optional integrations. Free Supabase projects can pause after a week of low activity. Keep domain registration separate from the Resend subscription.
 
-The checked-in Vercel configuration runs cron every five minutes. Use Pro or Enterprise for that configuration. [Vercel Hobby](https://vercel.com/docs/plans/hobby) is for personal, noncommercial use and [allows each schedule to run at most once daily](https://vercel.com/docs/schedules/cron-jobs/usage-and-pricing). Vercel Hobby also does not support a direct Git connection to an organization-owned repository. For an eligible personal evaluation on a Hobby project, import a repo you own personally and remove the cron entry in that evaluation copy of `vercel.json`. Set `INTEGRATIONS_MODE=disabled` and use synthetic data. Automatic processing is unavailable with the cron entry removed. Run the local demo to exercise those flows with simulated providers. [Git integration limits](https://vercel.com/docs/limits)
+### Daily scheduling on Vercel Hobby
+
+The app's cron job runs its background worker. Creates recurring service work, processes invoice reminders, and sends queued emails and texts. Daily runs can suit a small reminder-only evaluation. New quotes and visit updates can wait until the next run.
+
+Vercel Hobby permits personal, noncommercial use and runs each cron job at most once a day, sometime within the selected UTC hour. Use Pro or Enterprise for commercial use on Vercel and the checked-in five-minute schedule. [Hobby plan](https://vercel.com/docs/plans/hobby) · [Cron limits](https://vercel.com/docs/schedules/cron-jobs/usage-and-pricing)
+
+For a personal evaluation, follow the hosted environment setup below. In your own checkout, change only the cron schedule in `vercel.json` from `*/5 * * * *` to `0 18 * * *` or another once-daily UTC time. Keep its endpoint and configure `CRON_SECRET`. Keep `INTEGRATIONS_MODE=disabled` while reviewing setup with test data. For a full simulated workflow, use the local demo.
+
+Import a repository owned by your personal account, or deploy a source copy without the `.git` directory using the Vercel CLI. In the source copy, keep the daily cron edit, link your personal Hobby project, and configure its environment variables before running `vercel deploy --prod`. [Git integration limits](https://vercel.com/docs/git) · [CLI deploy](https://vercel.com/docs/cli/deploy)
 
 ## Deploy
 
