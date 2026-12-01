@@ -4,9 +4,23 @@ Home Service Ops is for independent HVAC, plumbing, electrical, cleaning and oth
 
 [Features and screenshots](docs/FEATURES.md) · [Compare alternatives](docs/COMPARISON.md) · [Setup](docs/DEPLOY.md) · [Contribute](CONTRIBUTING.md) · [Elastic License 2.0](LICENSE)
 
-## Run it locally or deploy it
+## Set up with a coding agent
 
-Try the [seeded demo locally](docs/DEPLOY.md#try-it-locally) with Node 24 and Docker. No cloud accounts are needed. For a hosted installation, use the [setup guide](docs/DEPLOY.md#accounts-for-a-hosted-installation) to connect the services below.
+Open this repo in Codex, Claude Cowork, or another coding agent and copy the prompt for what you want to do.
+
+### Run it locally
+
+> Read `AGENTS.md` and `docs/DEPLOY.md`. Check that Node 24 and Docker are ready, start the seeded local demo, and run the local checks. Use fictional data and simulated integrations. Show me the local URL, how to sign in, and one workflow I can try.
+
+The [local demo](docs/DEPLOY.md#try-it-locally) runs on your computer and needs no cloud accounts.
+
+<a name="run-it-locally-or-deploy-it"></a>
+
+### Deploy it
+
+> Read `AGENTS.md` and `docs/DEPLOY.md`. Help me deploy this app using my own accounts. Use the table below to explain which services and plans I need. Guide me through database setup, hosting, and the integrations I choose. Have me enter secrets directly in the provider settings. Verify sign-in and the main workflow with test data. Keep live integrations disabled until I approve testing them.
+
+You may need to create the accounts and enter credentials yourself. Follow the [hosted setup guide](docs/DEPLOY.md#accounts-for-a-hosted-installation) for the full steps.
 
 | Service | When you need it and what the free tier covers |
 | --- | --- |
@@ -16,11 +30,3 @@ Try the [seeded demo locally](docs/DEPLOY.md#try-it-locally) with Node 24 and Do
 | Twilio | Optional for SMS and call forwarding. The 30-day trial lists 100 SMS and 75 call minutes for testing, with verified numbers and country restrictions. Production numbers, usage and applicable registration or carrier fees are billed. [Trial limits](https://www.twilio.com/docs/usage/trials) |
 | Stripe | Optional for online invoice payments. Use a free [sandbox](https://docs.stripe.com/testing) with no real charges. U.S. Standard Payments charges 2.9% + 30¢ per successful domestic card transaction. [Stripe pricing](https://stripe.com/us/pricing) |
 | Google OAuth | Optional for Google sign-in. Create an OAuth client in your Google Cloud project. Access follows its consent settings and the app’s user permissions. [Configuration](https://supabase.com/docs/guides/auth/social-login/auth-google) |
-
-### Set up with a coding agent
-
-Paste this into Codex, Claude Cowork, or another coding agent.
-
-> Help me deploy this app for my business. Read `AGENTS.md` and `docs/DEPLOY.md`, then run the seeded demo and tests. Walk me through opening the required accounts. Have me enter secrets directly in the provider dashboard if needed. Verify the main workflow in test mode before enabling live services.
-
-Depending on your agent's permissions, you'll need to create accounts and enter secrets yourself.
