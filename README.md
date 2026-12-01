@@ -6,21 +6,23 @@ Home Service Ops is for independent HVAC, plumbing, electrical, cleaning and oth
 
 ## Set up with a coding agent
 
-Open this repo in Codex, Claude Cowork, or another coding agent and copy the prompt for what you want to do.
+Point Codex, Claude Cowork, or another coding agent to [this GitHub repository](https://github.com/cybergenie-apps/home-service-management), or paste one of the prompts below. Each prompt includes the repo URL.
 
 ### Run it locally
 
-> Read `AGENTS.md` and `docs/DEPLOY.md`. Check that Node 24 and Docker are ready, start the seeded local demo, and run the local checks. Use fictional data and simulated integrations. Show me the local URL, how to sign in, and one workflow I can try.
+> Use the GitHub repo at https://github.com/cybergenie-apps/home-service-management. Read `AGENTS.md` and follow **Run it locally** in `docs/DEPLOY.md`. Check that Node 24 and Docker are ready, start the seeded local demo, and run the local checks. Use fictional data and simulated integrations. Show me the local URL, how to sign in, and one workflow I can try.
 
-The [local demo](docs/DEPLOY.md#try-it-locally) runs on your computer and needs no cloud accounts.
+The [local demo](docs/DEPLOY.md#run-it-locally) runs on your computer and needs no cloud accounts.
 
 <a name="run-it-locally-or-deploy-it"></a>
 
-### Deploy it
+<a name="deploy-it"></a>
 
-> Read `AGENTS.md` and `docs/DEPLOY.md`. Help me deploy this app using my own accounts. Use the table below to explain which services and plans I need. Guide me through database setup, hosting, and the integrations I choose. Have me enter secrets directly in the provider settings. Verify sign-in and the main workflow with test data. Keep live integrations disabled until I approve testing them.
+### Deploy it to the cloud
 
-You may need to create the accounts and enter credentials yourself. Follow the [hosted setup guide](docs/DEPLOY.md#accounts-for-a-hosted-installation) for the full steps.
+> Use the GitHub repo at https://github.com/cybergenie-apps/home-service-management. Read `AGENTS.md` and follow **Deploy to the cloud** in `docs/DEPLOY.md`. Explain which services, accounts and plans I need for the integrations I choose. Guide me through setting up hosting, the database, and those integrations. Have me enter secrets directly in the provider settings. Verify sign-in and the main workflow with test data. Keep live integrations disabled until I approve testing them.
+
+The accounts below are for cloud deployment only. If you choose this path, you may need to create accounts and enter credentials yourself. [Cloud setup guide](docs/DEPLOY.md#deploy-to-the-cloud)
 
 | Service | When you need it and what the free tier covers |
 | --- | --- |

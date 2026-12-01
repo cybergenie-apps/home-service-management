@@ -1,6 +1,11 @@
 # Set up and deploy
 
-## Try it locally
+- [Run it locally](#run-it-locally) to try the app with fictional data and simulated integrations. You can complete this path without cloud accounts.
+- [Deploy to the cloud](#deploy-to-the-cloud) to host your own installation and connect the services you choose.
+
+<a name="try-it-locally"></a>
+
+## Run it locally
 
 1. Install Node 24, npm, and a Docker-compatible container runtime. Start the container runtime. Clone this GitHub repository and enter its root.
 2. Run `npm ci`, then `node scripts/local.mjs`. It starts local Supabase, seeds synthetic records, and writes the ignored `.env.local` without displaying keys. If you run several project stacks on one machine, stop the previous stack with `npm exec supabase -- stop` before starting this one. Each standalone demo uses ports 3000 and 54320–54324.
@@ -10,7 +15,11 @@
 
 The demo uses a local mail viewer, local database, synthetic accounts, and simulated provider events. You'll see when a queued message is simulated and when a test checkout completes.
 
-## Accounts for a hosted installation
+## Deploy to the cloud
+
+Use this path when you want an online installation. Set up the cloud accounts, configure the app, then verify the workflow with test data before enabling live integrations.
+
+### Accounts for a hosted installation
 
 | Account | What to prepare |
 |---|---|
@@ -24,13 +33,15 @@ The demo uses a local mail viewer, local database, synthetic accounts, and simul
 
 An agent may be able to guide setup while you create accounts, verify a domain, approve OAuth, or enter credentials yourself. Enter secrets directly in the appropriate dashboard or ignored environment file.
 
-### Free local demo and hosted plan limits
+<a name="free-local-demo-and-hosted-plan-limits"></a>
 
-The local demo uses the services on your computer and simulated provider traffic. For a small hosted installation, you can start with [Supabase Free](https://supabase.com/pricing) and use [Resend Free](https://resend.com/pricing?product=transactional) for eligible email volume. See the [README](../README.md#run-it-locally-or-deploy-it) for current quota links and the test options for optional integrations. Free Supabase projects can pause after a week of low activity. Keep domain registration separate from the Resend subscription.
+#### Hosted plan limits
 
-### Daily scheduling on Vercel Hobby
+For a small hosted installation, you can start with [Supabase Free](https://supabase.com/pricing) and use [Resend Free](https://resend.com/pricing?product=transactional) for eligible email volume. See the [README’s cloud dependency table](../README.md#deploy-it-to-the-cloud) for current quota links and the test options for optional integrations. Free Supabase projects can pause after a week of low activity. Keep domain registration separate from the Resend subscription.
 
-The app's cron job runs its background worker. Creates recurring service work, processes invoice reminders, and sends queued emails and texts. Daily runs can suit a small reminder-only evaluation. New quotes and visit updates can wait until the next run.
+#### Daily scheduling on Vercel Hobby
+
+The background worker creates recurring service work, processes invoice reminders, and sends queued emails and texts. Daily runs can suit a small reminder-only evaluation. New quotes and visit updates can wait until the next run.
 
 Vercel Hobby permits personal, noncommercial use and runs each cron job at most once a day, sometime within the selected UTC hour. Use Pro or Enterprise for commercial use on Vercel and the checked-in five-minute schedule. [Hobby plan](https://vercel.com/docs/plans/hobby) · [Cron limits](https://vercel.com/docs/schedules/cron-jobs/usage-and-pricing)
 
@@ -38,7 +49,7 @@ For a personal evaluation, follow the hosted environment setup below. In your ow
 
 Import a repository owned by your personal account, or deploy a source copy without the `.git` directory using the Vercel CLI. In the source copy, keep the daily cron edit, link your personal Hobby project, and configure its environment variables before running `vercel deploy --prod`. [Git integration limits](https://vercel.com/docs/git) · [CLI deploy](https://vercel.com/docs/cli/deploy)
 
-## Deploy
+### Deploy
 
 For a first install, create a new Supabase project. The migration files in `supabase/migrations/` set up the app schema, private file storage, and access policies. Use a separate project for any preview with persistent data.
 
@@ -58,7 +69,7 @@ For a first install, create a new Supabase project. The migration files in `supa
 6. Confirm a staff login, an unrelated user's denied access, the main public-to-workspace workflow, and storage access before go-live. Use a test recipient you control, a Stripe test card, and a test phone number with consent to verify your own provider accounts. A successful local test does not establish live provider delivery. Confirm Vercel logs for cron and use the record's Customer tools tab to see accepted or failed notifications.
 7. Follow the [recovery guide](RECOVERY.md) to back up the database and private attachments and rehearse a restore before upgrading. Rotate server secrets in the provider dashboards and the deployed environment. Keep preview and production keys separate.
 
-### Configure Twilio
+#### Configure Twilio
 
 1. Use a number you control in the Twilio account for this installation. Set the E.164 number in `TWILIO_PHONE_NUMBER` and its owning account SID in `TWILIO_ACCOUNT_SID`. For business texts, complete the applicable sender registration. For U.S. 10DLC, associate the number with the Messaging Service for the approved campaign. [Twilio sender registration](https://www.twilio.com/docs/messaging/compliance/a2p-10dlc)
 2. Set the owning account's `TWILIO_AUTH_TOKEN` as a server-side secret for signed webhooks. For SMS, also set `TWILIO_API_KEY` to the API key SID and `TWILIO_API_SECRET` to its secret. The key needs permission to create messages and read a message by SID. The app uses the receive time from Twilio to order consent changes. [Twilio Message resource](https://www.twilio.com/docs/messaging/api/message-resource)
@@ -72,6 +83,6 @@ Enable retries for temporary server errors on the incoming SMS webhook. If you c
 
 Keep SMS within 1,600 characters including the link and opt-out text. Twilio acceptance is shown as **Sent**. Signed callbacks update that entry to **Delivered** or **Failed** when available. If acceptance is unconfirmed, check the Twilio Messaging logs before sending again. Replies attach to the most recent record that texted the number. First-contact texts without a prior outbound record are visible in Twilio's message logs.
 
-### Initial setup links
+#### Initial setup links
 
 [Vercel plans](https://vercel.com/legal/terms) · [Supabase local development](https://supabase.com/docs/guides/local-development) · [Supabase Auth SMTP](https://supabase.com/docs/guides/auth/auth-smtp) · [Google sign-in](https://supabase.com/docs/guides/auth/social-sign-in/auth-google) · [Resend verified domains](https://resend.com/docs/dashboard/domains/introduction) · [Twilio SMS](https://www.twilio.com/docs/messaging) · [Twilio Voice](https://www.twilio.com/docs/voice) · [Twilio messaging registration](https://www.twilio.com/docs/messaging/compliance/a2p-10dlc) · [Stripe testing](https://docs.stripe.com/testing)
