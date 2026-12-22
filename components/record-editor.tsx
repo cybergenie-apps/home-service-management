@@ -36,6 +36,7 @@ function beginning(entity:Entity,record?:AppRecord,initial?:RecordDraft) {
 
 export function RecordEditor({entity,record,initial,records,people,profile,zone,mode,onClose,onSave,onConvert,onOpen,onReadback,reload}:Props) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const [draftBase,setDraftBase] = useState(record);
   const [tab,setTab] = useState("details");
   const [title,setTitle] = useState(record?.title ?? initial?.title ?? "");
   const [custom,setCustom]=useState(()=>readCustomValues(record?.data.custom_values));
@@ -59,6 +60,8 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
   const [recoverCheckout,setRecoverCheckout]=useState("");
   const [checkoutSession,setCheckoutSession]=useState("");
   const operator = isOperator(profile);
+  const paymentEditor = operator&&!!entity.payments?.length;
+  const draftRecord = paymentEditor?draftBase??record:record;
   const editable = operator || profile.role === "vendor" && record?.kind === "ticket" ||
     profile.role==="technician" && record?.kind==="job";
   const refZone = records.find(({id}) => id === data.location)?.data.timezone ?? record?.data.timezone;
@@ -99,12 +102,13 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
       creationRequest.current??=crypto.randomUUID();
       try{sessionStorage.setItem(pendingKey,JSON.stringify({requestId:creationRequest.current}));}catch{}
     }
-    const item = await run(() => requestJson<AppRecord>("record",{id,kind:entity.key,title,status,version:record?.version,
+    const item = await run(() => requestJson<AppRecord>("record",{id,kind:entity.key,title,status,version:draftRecord?.version,
       requestId:id?undefined:creationRequest.current,occurrence:id?undefined:initial?.occurrence,
       data:{...allowed,...(operator&&additional.length?{custom_values:custom}:{})}}));
     if (!item) return;
     if(!id)try{sessionStorage.removeItem(pendingKey);}catch{}
-    setStatus(item.status);setTitle(item.title);setData(beginning(entity,item));setNotice(item.operation_reused&&initial?.occurrence?"This visit already exists. Review its schedule.":"Saved.");
+    setDraftBase(item);setStatus(item.status);setTitle(item.title);setData(beginning(entity,item));setCustom(readCustomValues(item.data.custom_values));
+    setNotice(item.operation_reused&&initial?.occurrence?"This visit already exists. Review its schedule.":"Saved.");
     await onSave(item);
   }
   async function start(purpose:PaymentPurpose) {
@@ -120,7 +124,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
       await updateDetails();
       const next = await requestJson<{records:AppRecord[]}>("workspace");
       const updated = next.records.find((row)=>row.id===id);
-      if(updated){setStatus(updated.status);setData(beginning(entity,updated));await onSave(updated);}
+      if(updated)await onSave(updated);
       setNotice(["paid","duplicate","already_processed"].includes(result.result) ? "Test payment recorded." : "Test payment requires review.");
     });
   }
@@ -233,29 +237,30 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
       setBillingAction(null); await updateDetails();
       const next = await requestJson<{records:AppRecord[]}>("workspace");
       const latest=next.records.find((row)=>row.id===id);
-      if(latest){setStatus(latest.status);setData(beginning(entity,latest));await onSave(latest);}
+      if(latest)await onSave(latest);
       setNotice("Subscription "+result.status+".");
     });
   }
   const priced = records.filter((row)=>row.kind==="price_item"&&row.status==="active");
-  const billingRecord = operator&&entity.payments?.length ?
-    [record,records.find(row=>row.id===id),detail?.record].reduce<AppRecord|undefined>(
+  const billingRecord = paymentEditor ?
+    [record,draftRecord,records.find(row=>row.id===id),detail?.record].reduce<AppRecord|undefined>(
       (latest,row)=>row&&(!latest||row.version>=latest.version)?row:latest,undefined) : record;
-  const readback=record&&billingRecord&&billingRecord.version>record.version?billingRecord:undefined;
-  const unsaved=!!readback&&!!record&&(title!==record.title||status!==record.status||
-    JSON.stringify(data)!==JSON.stringify(beginning(entity,record))||JSON.stringify(custom)!==JSON.stringify(readCustomValues(record.data.custom_values)));
+  const readback=paymentEditor&&draftRecord&&billingRecord&&billingRecord.version>draftRecord.version?billingRecord:undefined;
+  const unsaved=!!readback&&!!draftRecord&&(title!==draftRecord.title||status!==draftRecord.status||
+    JSON.stringify(data)!==JSON.stringify(beginning(entity,draftRecord))||JSON.stringify(custom)!==JSON.stringify(readCustomValues(draftRecord.data.custom_values)));
   function adoptReadback(row:AppRecord) {
+    setDraftBase(row);
     setTitle(row.title);setStatus(row.status);setData(beginning(entity,row));setCustom(readCustomValues(row.data.custom_values));
     onReadback(row);
   }
   const subscribed = detail?.payments.some((item)=>item.period && item.provider_subscription && item.status==="paid");
   const canRestore=record?.status==="archived"&&recoverableConfiguration.has(entity.key);
   const manager=profile.role==="owner"||profile.role==="manager";
-  const availableChoices = canRestore ? ["archived"] : record && profile.role !== "vendor" ? allowedStates(entity,record.status)
-    : record && profile.role === "vendor" ? allowedStates(entity,record.status).filter((item)=>[record.status,"scheduled","in_progress","completed"].includes(item))
+  const availableChoices = canRestore ? ["archived"] : draftRecord && profile.role !== "vendor" ? allowedStates(entity,draftRecord.status)
+    : draftRecord && profile.role === "vendor" ? allowedStates(entity,draftRecord.status).filter((item)=>[draftRecord.status,"scheduled","in_progress","completed"].includes(item))
     : entity.states;
-  const choices=availableChoices.filter(value=>value!=="paid"||entity.key!=="invoice"||record?.status==="paid"||
-    record!==undefined&&record!==null&&record.amount_cents===0);
+  const choices=availableChoices.filter(value=>value!=="paid"||entity.key!=="invoice"||draftRecord?.status==="paid"||
+    draftRecord!==undefined&&draftRecord!==null&&draftRecord.amount_cents===0);
   const related = id ? records.filter((row)=>row.parent_id===id || row.data.asset===id || row.data.plan===id ||
     row.data.preventive===id || row.data.site===id || row.data.equipment===id || row.data.project===id ||
     record?.kind==="customer"&&row.customer_id===id).slice(0,25) : [];

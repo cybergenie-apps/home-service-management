@@ -849,6 +849,8 @@ test("a settled partial refund is recovered after the acknowledgement is lost",a
   const charge=await start.json();
   const paid=await page.request.post("/api/payments/demo",{data:{id:invoice.id,payment:charge.payment}});
   expect(paid.ok(),await paid.text()).toBeTruthy();
+  const beforeRefund=(await page.request.get("/api/record?id="+invoice.id).then(response=>response.json())).record as AppRecord;
+  expect(beforeRefund.status).toBe("paid");
   await page.goto("/workspace?record="+invoice.id);
   await dialog(page).getByRole("button",{name:"Customer tools",exact:true}).click();
   await dialog(page).getByRole("button",{name:"Refund",exact:true}).click();
@@ -864,6 +866,11 @@ test("a settled partial refund is recovered after the acknowledgement is lost",a
     const response=await route.fetch();
     const body=await response.json();
     await route.fulfill({response,json:{...body,records:(body.records as AppRecord[]).filter(row=>row.id!==invoice.id)}});
+  });
+  await page.route("**/api/search",async route=>{
+    const response=await route.fetch();
+    const matches=await response.json() as AppRecord[];
+    await route.fulfill({response,json:matches.map(row=>row.id===invoice.id?beforeRefund:row)});
   });
   await page.reload();
   await page.getByRole("button",{name:"Search workspace",exact:true}).click();
@@ -886,4 +893,16 @@ test("a settled partial refund is recovered after the acknowledgement is lost",a
   expect(details.payments.find((payment:{id:string})=>payment.id===charge.payment).refunded).toBe(1000);
   await dialog(page).getByRole("button",{name:"Details",exact:true}).click();
   await expect(dialog(page).getByLabel("Status",{exact:true})).toHaveValue("open");
+
+  await dialog(page).getByLabel("Name",{exact:true}).fill("Synthetic unsaved draft");
+  await dialog(page).getByRole("button",{name:"Customer tools",exact:true}).click();
+  await dialog(page).getByLabel("Receipt amount",{exact:true}).fill("10");
+  await dialog(page).getByRole("button",{name:"Record receipt",exact:true}).click();
+  await expect(dialog(page).getByText("Offline receipt recorded.",{exact:true})).toBeVisible();
+  await dialog(page).getByRole("button",{name:"Details",exact:true}).click();
+  await expect(dialog(page).getByLabel("Name",{exact:true})).toHaveValue("Synthetic unsaved draft");
+  await expect(dialog(page).getByRole("button",{name:"Save changes",exact:true})).toBeDisabled();
+  await dialog(page).getByRole("button",{name:"Discard edits and refresh",exact:true}).click();
+  await expect(dialog(page).getByLabel("Name",{exact:true})).toHaveValue(title);
+  await expect(dialog(page).getByLabel("Status",{exact:true})).toHaveValue("paid");
 });

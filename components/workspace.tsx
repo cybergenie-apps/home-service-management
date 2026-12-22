@@ -270,7 +270,7 @@ export function Workspace() {
     {editing && editorEntity ? <RecordEditor key={editing.key} entity={editorEntity} record={editing.record}
       initial={editing.initial} records={records} people={team} profile={profile} zone={zone} mode={mode}
       onClose={() => setEditing(null)} onSave={saved} onConvert={convert} onOpen={open}
-      onReadback={row=>setEditing(current=>current?.record?.id===row.id?{...current,record:row}:current)} reload={refresh}/> : null}
+      onReadback={row=>setEditing(current=>current?.record?.id===row.id&&current.record.version<=row.version?{...current,record:row}:current)} reload={refresh}/> : null}
   </div>;
 }
 
