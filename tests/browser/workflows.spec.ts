@@ -824,3 +824,34 @@ test("a creation response lost before reload recovers the saved record",async({p
   const records=(await (await page.request.get("/api/workspace")).json()).records as AppRecord[];
   expect(records.filter(row=>row.title===title)).toHaveLength(1);
 });
+
+test("a settled partial refund is recovered after the acknowledgement is lost",async({page})=>{
+  await signIn(page);
+  const invoiceResponse=await page.request.post("/api/record",{data:{kind:"invoice",title:"Synthetic refund recovery",
+    status:"open",data:{customer:fixture.ids.member,location:fixture.ids.site,amount:"100"}}});
+  expect(invoiceResponse.ok(),await invoiceResponse.text()).toBeTruthy();
+  const invoice=await invoiceResponse.json() as AppRecord;
+  const start=await page.request.post("/api/payments/start",{data:{id:invoice.id,purpose:"invoice"}});
+  expect(start.ok(),await start.text()).toBeTruthy();
+  const charge=await start.json();
+  const paid=await page.request.post("/api/payments/demo",{data:{id:invoice.id,payment:charge.payment}});
+  expect(paid.ok(),await paid.text()).toBeTruthy();
+  await page.goto("/workspace?record="+invoice.id);
+  await dialog(page).getByRole("button",{name:"Customer tools",exact:true}).click();
+  await dialog(page).getByRole("button",{name:"Refund",exact:true}).click();
+  await dialog(page).getByLabel("Refund amount (blank for remaining)",{exact:true}).fill("10");
+  await page.route("**/api/payments/refund",async route=>{
+    const response=await route.fetch();expect(response.ok(),await response.text()).toBeTruthy();
+    await route.abort("failed");
+  });
+  await dialog(page).getByRole("button",{name:"Confirm refund",exact:true}).click();
+  await expect(dialog(page).getByRole("alert")).toBeVisible();
+  await page.unroute("**/api/payments/refund");
+  await page.reload();
+  await dialog(page).getByRole("button",{name:"Customer tools",exact:true}).click();
+  await dialog(page).getByRole("button",{name:"Refund",exact:true}).click();
+  await expect(dialog(page).getByText(/The earlier refund was recorded/)).toBeVisible();
+  await expect(dialog(page).getByRole("button",{name:"Confirm refund",exact:true})).toHaveCount(0);
+  const details=await page.request.get("/api/record?id="+invoice.id).then(response=>response.json());
+  expect(details.payments.find((payment:{id:string})=>payment.id===charge.payment).refunded).toBe(1000);
+});

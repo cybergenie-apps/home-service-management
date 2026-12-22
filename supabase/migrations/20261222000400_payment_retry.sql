@@ -91,6 +91,7 @@ begin
   amount_to_refund:=coalesce(p_requested,pay.amount-pay.refunded);
   if pay.tender<>'stripe' or pay.status not in ('paid','issue') or pay.provider_intent is null
     or (pay.reconciliation_note is not null and pay.reconciliation_note<>'Payment received after checkout closed.')
+    or pay.status='issue' and (pay.provider_received_cents is null or pay.provider_received_currency is null)
     or coalesce(pay.provider_received_cents,pay.amount)<>pay.amount
     or coalesce(pay.provider_received_currency,pay.currency)<>pay.currency
     or amount_to_refund<=0 or amount_to_refund>pay.amount-pay.refunded then
@@ -121,6 +122,7 @@ begin
   if pay.status='refunded' and pay.refunded=pay.amount and observed.amount=pay.provider_received_cents and
     observed.currency=pay.provider_received_currency and pay.reconciliation_note is null then return 'refunded'; end if;
   if observed.result='currency_conflict' or observed.currency<>pay.currency or observed.amount>pay.amount
+    or pay.status='issue' and (pay.provider_received_cents is null or pay.provider_received_currency is null)
     or coalesce(pay.provider_received_cents,pay.amount)<>pay.amount then
     update public.app_refund_observations set result=case when result='currency_conflict' then result else 'needs_review' end where provider_intent=p_intent;
     update public.app_payments set reconciliation_note='Refund amount or currency needs reconciliation.' where id=pay.id;
@@ -202,7 +204,8 @@ begin
     update public.app_provider_events set detail=receipt||jsonb_build_object('result',outcome)
       where provider='stripe' and id=p_event_id;
   end if;
-  if outcome in ('paid','needs_review') then
+  if outcome in ('paid','needs_review') or outcome='already_processed' and pay.status='issue' and
+    pay.provider_received_cents is null and not bad_link and pay.provider_intent=p_intent then
     update public.app_payments set provider_checkout=coalesce(provider_checkout,p_checkout),
       provider_received_cents=p_amount,provider_received_currency=p_currency where id=p_payment;
   end if;

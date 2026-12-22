@@ -234,3 +234,12 @@ export async function resolveSmsReply(profile:Profile,sid:string,record?:string)
   else must(await admin().rpc("app_dismiss_sms_reply",{p_sid:sid,p_actor:profile.id}));
   return {status:"resolved"};
 }
+
+export async function readMessageAttempt(profile:Profile,id:string,request:string) {
+  assertOperator(profile);
+  const db=admin();
+  assertReader(profile,await recordById(db,id));
+  const message=must(await db.from("app_messages").select("status").eq("record_id",id)
+    .eq("dedup_key","manual:"+profile.id+":"+request).maybeSingle());
+  return {message};
+}

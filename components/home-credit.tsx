@@ -4,14 +4,14 @@ import type { AppRecord } from "@/lib/model";
 import { Failure,Money,messageOf,requestJson } from "./ui";
 
 type CreditDetail={credits:{id:string;available:number;notes:string}[];applied:{id:string;amount:number}[]};
-export function HomeCredit({record,onSave}:{record:AppRecord;onSave:(row:AppRecord)=>Promise<void>}) {
+export function HomeCredit({record,actor,onSave}:{record:AppRecord;actor:string;onSave:(row:AppRecord)=>Promise<void>}) {
   const [data,setData]=useState<CreditDetail>();
   const [error,setError]=useState("");
   const [busy,setBusy]=useState(false);
   const [reverse,setReverse]=useState("");
   const requestKey=useRef<string|null>(null);
   const [pending,setPending]=useState<{request:string;reference:string;amount:string}|null>(null);
-  const storage="home-service:credit:"+record.id;
+  const storage="home-service:credit:"+actor+":"+record.id;
   const route="invoice/credit?id="+record.id;
   useEffect(()=>{
     let active=true;

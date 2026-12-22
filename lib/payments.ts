@@ -246,6 +246,17 @@ export async function completeDemoPayment(input: {payment:string;id?:string;toke
 
 type RefundRequest={id:string;amount:number;baseline_refunded:number;status:string;created_at:string;provider_refund_id:string|null};
 
+export async function readRefundAttempt(profile:Profile,id:string,paymentId:string,requestId:string) {
+  assertManager(profile);
+  const db=admin();
+  assertReader(profile,await recordById(db,id));
+  first(must(await db.from("app_payments").select("id").eq("id",paymentId).eq("record_id",id).maybeSingle()));
+  const attempt=must(await db.from("app_refund_requests").select("id,requested_amount,status")
+    .eq("id",requestId).eq("payment_id",paymentId).maybeSingle());
+  return {attempt};
+}
+
+
 export async function refundPayment(record: AppRecord,paymentId:string,requestId:string,requested:number|undefined,profile:Profile) {
   assertManager(profile);
   assertReader(profile,record);

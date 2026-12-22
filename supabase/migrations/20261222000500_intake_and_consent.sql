@@ -270,7 +270,7 @@ begin
   if not exists(select 1 from public.app_profiles where id=p_actor and active and role in ('owner','manager')) then
     raise exception 'ACCESS: This action requires a manager.';
   end if;
-  update public.app_sms_inbox set reviewed_at=now(),resolved_by=p_actor,body=''
+  update public.app_sms_inbox set reviewed_at=now(),resolved_by=p_actor
     where provider_sid=p_sid and record_id is null and reviewed_at is null;
 end
 $$;

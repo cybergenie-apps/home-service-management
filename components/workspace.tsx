@@ -52,7 +52,7 @@ export function Workspace() {
       const target = new URLSearchParams(window.location.search).get("record");
       const record = value.records.find(({id}) => id === target);
       if (record) {setScreen(record.kind);setEditing({key:record.id,kind:record.kind,record});}
-      else if(isOperator(value.profile)) {
+      if(isOperator(value.profile)) {
         try{
           for(const entity of app.entities) {
             const storage=pendingCreateKey(value.profile.id,entity.key);

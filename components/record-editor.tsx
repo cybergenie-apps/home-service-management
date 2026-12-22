@@ -133,9 +133,25 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
     const form = new FormData(formElement);
     const due = stringValue(form.get("due"));
     await run(async () => {
+      const storage="home-service:message:"+profile.id+":"+id;
+      if(!messageRequest.current) {
+        let pending:string|null=null;
+        try{pending=sessionStorage.getItem(storage);}catch{}
+        if(pending) {
+          const prior=await requestJson<{message:{status:string}|null}>("message/attempt?"+new URLSearchParams({id:id!,request:pending}));
+          if(prior.message){
+            try{sessionStorage.removeItem(storage);}catch{}
+            formElement.reset();setNotice("The previous message already exists. Review its delivery status before sending again.");
+            await updateDetails();return;
+          }
+          messageRequest.current=pending;
+        }
+      }
+      messageRequest.current??=crypto.randomUUID();
+      try{sessionStorage.setItem(storage,messageRequest.current);}catch{}
       const result=await requestJson<{status:string}>("message",{id,channel:form.get("channel"),subject:form.get("subject"),body:form.get("body"),
         due:due ? new Date(due).toISOString() : undefined,link:form.get("link")==="on",request:messageRequest.current??=crypto.randomUUID()});
-      messageRequest.current=null;formElement.reset();
+      messageRequest.current=null;try{sessionStorage.removeItem(storage);}catch{}formElement.reset();
       setNotice(result.status==="already_queued"?"This message already exists.":"Message queued.");
       try{await updateDetails();}catch{setError("The message was queued. Refresh Activity to see it.");}
     });
@@ -159,14 +175,44 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
       }finally {setUploadProgress("");}
     });
   }
+  async function showRefund(item:Charge) {
+    await run(async()=>{
+      const storage="home-service:refund:"+profile.id+":"+id+":"+item.id;
+      let pending:{request:string;amount:number|null}|null=null;
+      try{const raw=sessionStorage.getItem(storage);if(raw)pending=JSON.parse(raw);}catch{}
+      if(pending) {
+        const prior=await requestJson<{attempt:{id:string;requested_amount:number|null;status:string}|null}>(
+          "payments/refund-attempt?"+new URLSearchParams({id:id!,payment:item.id,request:pending.request}));
+        if(prior.attempt&&["settled","failed"].includes(prior.attempt.status)){
+          try{sessionStorage.removeItem(storage);}catch{}
+          setRefund("");setNotice(prior.attempt.status==="settled"?"The earlier refund was recorded. Review the balance before starting a new refund.":"The earlier refund failed. Start a new refund when ready.");
+          await updateDetails();await reload();return;
+        }
+        refundRequest.current=pending.request;
+        const amount=prior.attempt?prior.attempt.requested_amount:pending.amount;
+        setRefundAmount(amount==null?"":String(amount/100));
+      } else {
+        refundRequest.current=item.refund_request?.id??crypto.randomUUID();
+        setRefundAmount(item.refund_request?.requested_amount!=null?String(item.refund_request.requested_amount/100):"");
+      }
+      setRefund(item.id);
+    });
+  }
+
   async function requestRefund(event:FormEvent) {
     event.preventDefault();
     await run(async () => {
       const amount = refundAmount ? Math.round(Number(refundAmount)*100) : undefined;
+      const storage="home-service:refund:"+profile.id+":"+id+":"+refund;
+      try{sessionStorage.setItem(storage,JSON.stringify({request:refundRequest.current,amount:amount??null}));}catch{}
       const result = await requestJson<{status:string}>("payments/refund",{id,payment:refund,request:refundRequest.current,amount});
-      setRefund("");setRefundAmount("");await updateDetails();await reload();
+      setRefund("");setRefundAmount("");
       setNotice(result.status==="failed"?"The provider refund failed. Review it and start a new attempt.":
         result.status==="requested"?"Refund requested. The provider event will update the balance.":"Refund recorded.");
+      try{
+        await updateDetails();await reload();
+        if(result.status!=="requested")sessionStorage.removeItem(storage);
+      }catch{setError("The refund request was recorded. Refresh the payment details before starting another refund.");}
     });
   }
   async function reconcilePayment(event:FormEvent) {
@@ -317,7 +363,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
       </>:null}
       {tab==="customer" && record && operator ? <>
         {record.kind==="invoice" && record.customer_id && ["owner","manager"].includes(profile.role)?
-          <HomeCredit record={record} onSave={onSave}/>:null}
+          <HomeCredit record={record} actor={profile.id} onSave={onSave}/>:null}
         <section><h3>Customer link</h3><p>Share a link to this item, its status, and any available approvals or payments.</p>
           <div className="actions"><button className="button primary" disabled={busy} onClick={makeShare}><Glyph name="right" size={16}/> Create customer link</button>
             {share ? <Link className="button subtle" href={share} target="_blank">Open customer link</Link>:null}</div>
@@ -346,10 +392,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
               <button className="button small subtle" type="button" onClick={()=>{setRecoverCheckout(item.id);setCheckoutSession("");}}>Reconcile checkout</button>:null}
             {manager && (item.refund_request || ["paid","issue"].includes(item.status) && (item.tender??"stripe")==="stripe" &&
               item.provider_intent && item.refunded<item.amount && (!item.reconciliation_note||item.reconciliation_note==="Payment received after checkout closed.")) ?
-              <button className="button small subtle" onClick={()=>{
-                refundRequest.current=item.refund_request?.id??crypto.randomUUID();
-                setRefund(item.id);setRefundAmount(item.refund_request?.requested_amount!=null?String(item.refund_request.requested_amount/100):"");
-              }}>{item.refund_request?"Resume refund":"Refund"}</button>:null}
+              <button className="button small subtle" disabled={busy} onClick={()=>void showRefund(item)}>{item.refund_request?"Resume refund":"Refund"}</button>:null}
           </li>)}</ul>:null}
           {subscribed && record.kind==="pass" && record.status!=="ended" && ["owner","manager"].includes(profile.role) ? <div className="actions">
             {record.status==="active" ? <button type="button" className="button subtle" disabled={busy} onClick={()=>setBillingAction("pause")}>Pause billing</button>:null}

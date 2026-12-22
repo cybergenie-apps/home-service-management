@@ -299,6 +299,11 @@ export async function prepareRecord(
     }
   }
 
+  if(entity.key==="estimate"&&status==="accepted"&&previous?.status!=="accepted"&&profile&&isOperator(profile)){
+    data.office_accepted_by=profile.id;
+    data.office_accepted_at=new Date().toISOString();
+    data.office_accepted_version=(previous?.version??0)+1;
+  }
   if (entity.key === "ticket" && status === "approved" && previous?.status !== "approved") {
     data.approved_at = new Date().toISOString();
     data.approved_by = profile?.name ?? "Operator";

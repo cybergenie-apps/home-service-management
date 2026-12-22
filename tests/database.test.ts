@@ -436,3 +436,20 @@ try {
     must(await db.from("app_records").delete().eq("id",contact.id));
   }
 }
+
+{
+  const invoice=first(must(await db.from("app_records").insert({kind:"invoice",title:"Synthetic legacy provider issue",status:"open",
+    amount_cents:1000}).select("*").single())) as AppRecord;
+  const issue=first(must(await db.from("app_payments").insert({record_id:invoice.id,purpose:"invoice",amount:1000,currency:"usd",
+    status:"issue",provider_intent:"pi_unknown_"+invoice.id,paid_at:new Date().toISOString()}).select("*").single())) as Charge;
+  try {
+    assert.match((await db.rpc("app_begin_refund",{p_actor:ownerId,p_record:invoice.id,p_payment:issue.id,
+      p_request:randomUUID(),p_requested:1000})).error?.message??"",/PAYMENT:/);
+    assert.equal(must(await db.rpc("app_observe_stripe_refund",{p_event_id:"evt_unknown_"+invoice.id,p_intent:issue.provider_intent,
+      p_amount:1000,p_currency:"usd"})),"needs_review");
+    assert.equal(first(must(await db.from("app_payments").select("status").eq("id",issue.id).single())).status,"issue");
+  } finally {
+    must(await db.from("app_payments").delete().eq("id",issue.id));
+    must(await db.from("app_records").delete().eq("id",invoice.id));
+  }
+}

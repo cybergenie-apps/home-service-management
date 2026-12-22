@@ -11,12 +11,12 @@ import { offlinePayment, reverseOfflinePayment } from "@/lib/offline-payments";
 import { admin, appOrigin, integrationsMode, must } from "@/lib/database";
 import { actor, appResponse, authClient, jsonBody, route, sameOrigin } from "@/lib/http";
 import { portalAction, portalRecord, portalView, publicCatalog, submitIntake } from "@/lib/intake";
-import { handleTwilioSms, handleTwilioStatus, listSmsReview, resolveSmsReply, processMessages, queueMaintenanceAlert, queueMessage, queueUpdate } from "@/lib/messages";
+import { handleTwilioSms, handleTwilioStatus, listSmsReview, resolveSmsReply, readMessageAttempt, processMessages, queueMaintenanceAlert, queueMessage, queueUpdate } from "@/lib/messages";
 import { handleTwilioVoice } from "@/lib/twilio";
 import { paymentPurposes, type Profile } from "@/lib/model";
 import { exportRecords, fileDownload, importRecords, inviteTeam, processScheduledRecords, publishUpdates,
   recordDetails, shareRecord, teamDirectory, uploadFile } from "@/lib/operations";
-import { beginCheckout, completeDemoPayment, handleStripeWebhook, manageSubscription, reconcileCheckout, refundPayment } from "@/lib/payments";
+import { beginCheckout, completeDemoPayment, handleStripeWebhook, manageSubscription, readRefundAttempt, reconcileCheckout, refundPayment } from "@/lib/payments";
 import { assertOperator, defaultZone, listWorkspace, readRecordAttempt, recordById, saveRecord, visibleRecord } from "@/lib/records";
 import { AppError, draftSchema, intakeSchema, parse, uuid } from "@/lib/validation";
 
@@ -27,7 +27,11 @@ type Context = {params:Promise<{path:string[]}>};
 const token = z.string().min(32).max(128);
 const checkoutSchema = z.object({id:uuid.optional(),token:token.optional(),purpose:z.enum(paymentPurposes)});
 const completeSchema = z.object({id:uuid.optional(),token:token.optional(),payment:uuid});
-const readToken = (url:URL) => parse(token,url.searchParams.get("token"));
+const readToken=(url:URL)=>{
+  const result=token.safeParse(url.searchParams.get("token"));
+  if(!result.success)throw new AppError("This link is missing or expired. Ask the business for a new link.",404,"NOT_FOUND");
+  return result.data;
+};
 
 async function handleGet(request:Request, path:string[]) {
   const action = path.join("/");
@@ -57,6 +61,10 @@ async function handleGet(request:Request, path:string[]) {
       const db = admin();
       return appResponse(await portalView(db,await portalRecord(db,readToken(url))));
     }
+    case "payments/refund-attempt": return appResponse(await readRefundAttempt(await actor(),parse(uuid,url.searchParams.get("id")),
+      parse(uuid,url.searchParams.get("payment")),parse(uuid,url.searchParams.get("request"))));
+    case "message/attempt": return appResponse(await readMessageAttempt(await actor(),parse(uuid,url.searchParams.get("id")),
+      parse(uuid,url.searchParams.get("request"))));
     case "record/attempt": return appResponse(await readRecordAttempt(await actor(),parse(uuid,url.searchParams.get("request"))));
     case "record":
       return appResponse(await recordDetails(await actor(),parse(uuid,url.searchParams.get("id"))));

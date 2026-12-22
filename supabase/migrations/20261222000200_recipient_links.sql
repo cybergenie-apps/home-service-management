@@ -193,7 +193,8 @@ begin
     end if;
     foreach field in array array['customer','location','service','site','address','amount','line_items','tax_percent','fees','discount',
       'valid_until','notes','document_terms','document_footer','document_sender','signed_name','signed_at','signed_version',
-      'signed_agreement','signed_review_digest','signed_service_label','signed_customer_name','signed_customer_id','signed_contact_generation'] loop
+      'signed_agreement','signed_review_digest','signed_service_label','signed_customer_name','signed_customer_id','signed_contact_generation',
+      'office_accepted_by','office_accepted_at','office_accepted_version'] loop
       if coalesce(new.data->field,'null'::jsonb) is distinct from coalesce(old.data->field,'null'::jsonb) then
         raise exception 'SIGNATURE: Create a revised estimate for changed accepted terms.';
       end if;

@@ -73,7 +73,7 @@ export async function readIssuedDocument(token:string) {
   const row=stored?.find(item=>item.id===saved?.record_id);
   if(!row || !["estimate","invoice"].includes(row.kind))return null;
   const fields=new Set([...(entityFor(row.kind).expose??[]),"document_number","document_logo","document_sender","document_terms","document_footer",
-    "signed_name","signed_at","signed_service_label","signed_customer_name","timezone"]);
+    "signed_name","signed_at","signed_service_label","signed_customer_name","office_accepted_at","timezone"]);
   const data=Object.fromEntries(Object.entries(row.data).filter(([name])=>fields.has(name)));
   const customer=stored?.find(item=>item.id===row.customer_id&&item.kind==="customer");
   const rows:AppRecord[]=[{...row,data,assignee_id:null,parent_id:null,location_id:null}];

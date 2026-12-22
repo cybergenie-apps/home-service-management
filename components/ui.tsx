@@ -27,10 +27,12 @@ export function Money(amount:number) {
 
 export function displayDate(date:string|null|undefined,zone?:string,includeTime = true) {
   if (!date) return "—";
-  const normalized = /^\d{4}-\d{2}-\d{2}$/.test(date) ? date+"T12:00:00Z" : date;
+  const calendarDay=/^\d{4}-\d{2}-\d{2}$/.test(date);
+  const normalized = calendarDay ? date+"T12:00:00Z" : date;
   const value = Date.parse(normalized);
   if (!Number.isFinite(value)) return date;
-  const options:Intl.DateTimeFormatOptions = {month:"short",day:"numeric",timeZone:zone ?? "UTC"};
+  const options:Intl.DateTimeFormatOptions = {month:"short",day:"numeric",timeZone:calendarDay?"UTC":zone??"UTC"};
+  if(calendarDay)options.year="numeric";
   if (includeTime && normalized === date) Object.assign(options,{hour:"numeric",minute:"2-digit"});
   return new Intl.DateTimeFormat("en-US",options).format(value);
 }
