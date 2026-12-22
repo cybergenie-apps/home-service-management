@@ -80,7 +80,7 @@ The required steps are recorded on the job and included in its staff work order.
 ## Shared features
 
 - Private staff workspace, date and location controls, scoped access, responsive forms, and a printable view where an operational document is useful.
-- Public request and customer pages use access scoped to the current record. Operator staff can share an expiring link. Use the Activity tab for updates and attachments, and Customer tools for payments or queued messages where applicable.
+- Public request and customer pages use access scoped to the current record. Operator staff can share an expiring link for a customer. A link remains valid for routine edits until expiration, while a change to customer ownership, location or contact authorization requires a new link. Estimate approval records the reviewed version and the customer’s agreement to the displayed terms. Use the Activity tab for updates and attachments, and Customer tools for payments or queued messages where applicable.
 - CSV export for each record type, CSV preview and import, and repeatable imports using an optional `import_key`. Imports are limited to 100 rows per batch and save valid rows independently.
 - Operational reporting summarizes the most recent 1,000 records visible to the current workspace. Full CSV export per record type supports up to 10,000 records. Payments are in USD with operator-entered fees and taxes.
 - Google sign-in per installation with Supabase email fallback. A verified Resend sender enables live email. Twilio supports consent-based SMS, delivery updates, replies on existing records, and STOP and START handling with Advanced Opt-Out. The same business number can forward incoming calls to a configured phone. Use [setup](DEPLOY.md) to see each provider's steps.
@@ -123,7 +123,7 @@ Technicians can use the assigned-job view to record time, issue materials from i
 
 The office can enter a check, bank transfer or cash receipt on an invoice. Any extra funds recorded on a customer invoice become customer credit. Use **Customer tools → Customer credit** on another invoice to apply or reverse the allocation. Stripe and offline entries share the collectible balance.
 
-Managers can set document numbering, terms, footer, logo and CC in **Document settings**. With **Include customer link** selected, a queued estimate or invoice email includes a live customer portal and a separate **View the issued document** link that renders the saved document. Both links expire after 30 days. Find the original message and delivery attempts in **Activity → Sent document history**.
+Managers can set document numbering, terms, footer, logo and CC in **Document settings**. With **Include customer link** selected, a queued estimate or invoice email includes a live customer portal and a separate **View the issued document** link that renders the saved document. Both links expire 30 days after their scheduled send time. Pending messages are suppressed if the recipient authorization or link validity changes. Find the original message and delivery attempts in **Activity → Sent document history**.
 
 Use **Custom fields** for additional typed information and **Workflow labels** to set display wording, badge color and the order in filters and record editors. Reports and automation use the original stage keys. Open **Today** for the current schedule and balances. Use the move controls to save your widget order in this browser. Use **Reports** to export a selected time period. Financial totals are available to the owner and managers.
 

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { admin,must } from "./database";
 import { assertOperator,assertReader,entityFor,recordById } from "./records";
 import { canView, valueArray, type AppRecord, type Profile } from "./model";
+import { recipientCurrent } from "./intake";
 import { AppError } from "./validation";
 
 function documentReferences(row:AppRecord) {
@@ -60,8 +61,12 @@ export async function readDocumentSnapshot(profile:Profile,id:string,message:str
 export async function readIssuedDocument(token:string) {
   if(!/^[A-Za-z0-9_-]{43}$/.test(token))return null;
   const key=createHash("sha256").update(token).digest("hex");
-  const saved=must(await admin().from("app_messages").select("record_id,document_snapshot")
+  const db=admin();
+  const saved=must(await db.from("app_messages").select("record_id,document_snapshot,status,recipient_customer_id,record_generation,contact_generation,portal_expires_at")
     .eq("document_token_hash",key).gt("document_expires_at",new Date().toISOString()).maybeSingle());
+  if(!saved) return null;
+  if(!["sent","delivered","simulated"].includes(saved.status) &&
+    (!["queued","retry","sending"].includes(saved.status)|| !await recipientCurrent(db,saved))) return null;
   const stored=saved?.document_snapshot as AppRecord[]|undefined;
   const row=stored?.find(item=>item.id===saved?.record_id);
   if(!row || !["estimate","invoice"].includes(row.kind))return null;

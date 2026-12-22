@@ -1,7 +1,7 @@
 import { collectDocument } from "./document-snapshot";
 import { z } from "zod";
 import { admin, appOrigin, integrationsMode, must } from "./database";
-import { newToken, tokenHash } from "./intake";
+import { newToken, recipientCurrent, tokenHash } from "./intake";
 import type { AppRecord, MessageRow, Profile } from "./model";
 import { labelFor, stringValue } from "./model";
 import { assertOperator, assertReader, assertReferenceAccess, definition, recordById } from "./records";
@@ -34,7 +34,7 @@ export async function queueMessage(
   const cc=snapshot?stringValue(row.data.document_cc):"";
   let suffix = "";
   let issuedToken: string | null = null;
-  const expires = new Date(Date.now() + 30 * 86400000).toISOString();
+  const expires = new Date(Math.max(Date.now(),input.due?Date.parse(input.due):0) + 30 * 86400000).toISOString();
   const portalToken = input.link ? newToken() : null;
   if (portalToken) {
     suffix += "\n\nView and manage this item: " + appOrigin() + "/portal/" + portalToken;
@@ -49,17 +49,13 @@ export async function queueMessage(
       throw new AppError("SMS can contain up to 1,600 characters including the customer link and opt-out text.");
     }
   }
-  if (portalToken) {
-    must(await db.from("app_portal_links").insert({
-      token_hash: tokenHash(portalToken), record_id: row.id, expires_at: expires,
-    }));
-  }
   const fields = {record_id:row.id,channel:input.channel,recipient,subject:input.subject,body:input.body.slice(0,4000-suffix.length)+suffix,
     due_at:input.due ?? new Date().toISOString(),dedup_key:input.dedup ?? null,
     document_snapshot:snapshot,document_token_hash:issuedToken?tokenHash(issuedToken):null,
-    document_expires_at:issuedToken?expires:null,document_cc:z.email().safeParse(cc).success && cc!==recipient?cc:null};
-  if (input.dedup) must(await db.from("app_messages").upsert(fields,{onConflict:"dedup_key",ignoreDuplicates:true}));
-  else must(await db.from("app_messages").insert(fields));
+    document_expires_at:issuedToken?expires:null,document_cc:z.email().safeParse(cc).success && cc!==recipient?cc:null,
+    recipient_customer_id:contact.id,record_generation:row.access_generation,contact_generation:contact.access_generation,
+    portal_expires_at:portalToken?expires:null};
+  must(await db.rpc("app_enqueue_customer_message",{p_message:fields,p_portal_hash:portalToken?tokenHash(portalToken):null}));
   return {status:"queued"};
 }
 
@@ -110,6 +106,7 @@ type Delivery = {
 
 async function deliver(job: MessageRow): Promise<Delivery | null> {
   const db = admin();
+  if(!await recipientCurrent(db,job)) return {status:"suppressed",id:null,error:"Recipient authorization or link validity changed."};
   if (job.channel === "sms") {
     const blocked = must(await db.from("app_sms_opt_out").select("phone").eq("phone",job.recipient).eq("active",true).maybeSingle());
     const record = await recordById(db,job.record_id);

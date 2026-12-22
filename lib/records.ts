@@ -323,8 +323,10 @@ export async function prepareRecord(
   if (numberValue(data.deposit) > amount) throw new AppError("The deposit cannot exceed the total.");
 
   if (previous?.data.signed_name &&
-    ["amount","line_items","tax_percent","fees","discount","deposit","contract","notes","starts_at","ends_at","guests","spaces","menus","package"]
-      .some((key) => JSON.stringify(data[key]) !== JSON.stringify(previous.data[key]))) {
+    (draft.title!==previous.title || customer!==previous.customer_id || location!==previous.location_id ||
+    ["amount","line_items","tax_percent","fees","discount","deposit","contract","notes","starts_at","ends_at","guests","spaces","menus","package",
+      "customer","service","site","address","valid_until","document_terms","document_footer","document_sender"]
+      .some((key) => JSON.stringify(data[key]??null) !== JSON.stringify(previous.data[key]??null)))) {
     throw new AppError("The terms of an accepted proposal are locked. Create a revised copy for new terms.",409,"SIGNATURE");
   }
   if (previous && amount !== previous.amount_cents) {

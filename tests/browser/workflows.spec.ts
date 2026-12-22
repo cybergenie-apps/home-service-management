@@ -694,3 +694,43 @@ test("the workspace appearance persists for this profile and public pages stay s
   await page.goto("/request");
   await expect(page.locator("[data-theme='dark']")).toHaveCount(0);
 });
+
+testWithGuest("estimate review is versioned and customer links follow authorization",async({page,guest})=>{
+  await signIn(page);
+  const create=async(kind:string,title:string,data:Record<string,unknown>,status?:string)=>{
+    const response=await page.request.post("/api/record",{data:{kind,title,data,status}});
+    expect(response.ok(),await response.text()).toBeTruthy();
+    return await response.json() as AppRecord;
+  };
+  const customer=await create("customer","Synthetic estimate recipient",{email:uniqueEmail("estimate")},"active");
+  const estimate=await create("estimate","Synthetic reviewed estimate",{customer:customer.id,notes:"Version A",amount:"25"},"sent");
+  const share=async()=> {
+    const response=await page.request.post("/api/share",{data:{id:estimate.id}});
+    expect(response.ok(),await response.text()).toBeTruthy();
+    return String((await response.json()).url).split("/").at(-1)!;
+  };
+  const token=await share();
+  await guest.goto("/portal/"+token);
+  await expect(guest.getByText("Version A",{exact:true})).toBeVisible();
+  await guest.getByRole("button",{name:"Accept estimate",exact:true}).click();
+  await guest.getByLabel("Full name",{exact:true}).fill("Synthetic recipient");
+  await guest.getByLabel("I agree to the terms shown above.").check();
+  const edit=await page.request.post("/api/record",{data:{id:estimate.id,kind:"estimate",title:estimate.title,version:estimate.version,data:{notes:"Version B"}}});
+  expect(edit.ok(),await edit.text()).toBeTruthy();
+  const updated=await edit.json() as AppRecord;
+  await guest.getByRole("button",{name:"Confirm acceptance",exact:true}).click();
+  await expect(guest.getByText("Version B",{exact:true})).toBeVisible();
+  await expect(guest.getByText(/Review the current terms/)).toBeVisible();
+  expect((await guest.request.post("/api/portal",{data:{token,command:"accept",text:"Synthetic recipient",version:updated.version,agreement:false}})).status()).toBe(400);
+  await accept(guest,"Accept estimate");
+  const final=await page.request.get("/api/workspace").then(response=>response.json());
+  const row=(final.records as AppRecord[]).find(item=>item.id===estimate.id)!;
+  expect(row.data.signed_version).toBe(updated.version);
+  expect(row.data.signed_agreement).toBe(true);
+  const rename=await page.request.post("/api/record",{data:{id:estimate.id,kind:"estimate",title:"Changed agreement",version:row.version}});
+  expect(rename.status()).toBe(409);
+  const changed=await page.request.post("/api/record",{data:{id:customer.id,kind:"customer",title:customer.title,version:customer.version,data:{email:uniqueEmail("updated")}}});
+  expect(changed.ok(),await changed.text()).toBeTruthy();
+  expect((await guest.request.get("/api/portal?token="+token)).status()).toBe(404);
+  expect((await guest.request.get("/api/portal?token="+await share())).status()).toBe(200);
+});

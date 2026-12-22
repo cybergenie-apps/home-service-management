@@ -88,3 +88,7 @@ Keep SMS within 1,600 characters including the link and opt-out text. Twilio acc
 #### Initial setup links
 
 [Vercel plans](https://vercel.com/legal/terms) · [Supabase local development](https://supabase.com/docs/guides/local-development) · [Supabase Auth SMTP](https://supabase.com/docs/guides/auth/auth-smtp) · [Google sign-in](https://supabase.com/docs/guides/auth/social-sign-in/auth-google) · [Resend verified domains](https://resend.com/docs/dashboard/domains/introduction) · [Twilio SMS](https://www.twilio.com/docs/messaging) · [Twilio Voice](https://www.twilio.com/docs/voice) · [Twilio messaging registration](https://www.twilio.com/docs/messaging/compliance/a2p-10dlc) · [Stripe testing](https://docs.stripe.com/testing)
+
+### Upgrading customer delivery links
+
+After applying the recipient-authorization migration, previously issued live links without an established recipient expire and older unsent messages require review and requeueing. Send fresh links from Customer tools after verifying the customer and destination. Previously delivered issued-document snapshots retain their recorded content and expiry. Review the outbox and the contact information before enabling live integrations.

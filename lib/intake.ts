@@ -1,9 +1,9 @@
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
-import type { Intake, AppRecord, FieldValue, Profile, PublicOffer, PortalView, RecordData } from "./model";
+import type { Intake, AppRecord, FieldValue, MessageRow, Profile, PublicOffer, PortalView, RecordData } from "./model";
 import { labelFor, numberValue, stringValue } from "./model";
 import { admin, first, must, type AdminClient } from "./database";
-import { assertOperator, assertReader, copiedValue, definition, entityFor, prepareRecord, recordById, writePrepared } from "./records";
-import { AppError, e164, type IntakeInput } from "./validation";
+import { assertOperator, assertReader, assertReferenceAccess, copiedValue, definition, entityFor, prepareRecord, recordById, writePrepared } from "./records";
+import { AppError, e164, localInput, type IntakeInput } from "./validation";
 import { allowedPayments } from "./payment-rules";
 
 export const tokenHash = (token: string) => createHash("sha256").update(token).digest("hex");
@@ -55,10 +55,16 @@ export async function publicCatalog() {
 
 export async function portalRecord(db: AdminClient, token: string) {
   if (!/^[A-Za-z0-9_-]{32,128}$/.test(token)) throw new AppError("This link is missing or expired.",404,"NOT_FOUND");
-  const link = must(await db.from("app_portal_links").select("record_id").eq("token_hash",tokenHash(token))
-    .gt("expires_at",new Date().toISOString()).maybeSingle()) as {record_id:string}|null;
-  if (!link) throw new AppError("This link is missing or expired. Ask the business for a new link.",404,"NOT_FOUND");
-  return recordById(db,link.record_id);
+  const rows = must(await db.rpc("app_portal_record",{p_hash:tokenHash(token)})) as AppRecord[];
+  if (!rows.length) throw new AppError("This link is missing or expired. Ask the business for a new link.",404,"NOT_FOUND");
+  return rows[0];
+}
+
+export async function recipientCurrent(db:AdminClient,row:Pick<MessageRow,"record_id"|"recipient_customer_id"|"record_generation"|"contact_generation"|"portal_expires_at">) {
+  if(!row.recipient_customer_id || !row.record_generation || !row.contact_generation ||
+    row.portal_expires_at && Date.parse(row.portal_expires_at)<=Date.now()) return false;
+  return must(await db.rpc("app_recipient_current",{p_record:row.record_id,p_customer:row.recipient_customer_id,
+    p_generation:row.record_generation,p_contact_generation:row.contact_generation}))===true;
 }
 
 export async function createPortalLink(profile: Profile, id: string) {
@@ -67,9 +73,13 @@ export async function createPortalLink(profile: Profile, id: string) {
   const row = await recordById(db,id);
   assertReader(profile,row);
   if (entityFor(row.kind).section !== "operations") throw new AppError("Choose a workflow record to share.");
+  if (!row.customer_id) throw new AppError("Add a customer before sharing this record.");
+  const contact=await recordById(db,row.customer_id);
+  await assertReferenceAccess(db,profile,contact);
   const token = newToken();
   const expires = new Date(Date.now() + 30*86400000).toISOString();
-  must(await db.from("app_portal_links").insert({token_hash:tokenHash(token),record_id:row.id,expires_at:expires}));
+  must(await db.from("app_portal_links").insert({token_hash:tokenHash(token),record_id:row.id,expires_at:expires,
+    recipient_customer_id:contact.id,record_generation:row.access_generation,contact_generation:contact.access_generation}));
   return {url:"/portal/" + token,expires};
 }
 
@@ -173,9 +183,9 @@ export async function submitIntake(input: IntakeInput) {
   return {portal:"/portal/"+token,status:row.status,id:row.id};
 }
 
-export async function portalView(db: AdminClient, row: AppRecord): Promise<PortalView> {
+export async function portalView(db: AdminClient, row: AppRecord, now=new Date()): Promise<PortalView> {
   const entity = entityFor(row.kind);
-  const expired = row.hold_until && Date.parse(row.hold_until) <= Date.now();
+  const expired = row.hold_until && Date.parse(row.hold_until) <= now.getTime();
   const data: RecordData = {};
   for (const key of entity.expose ?? []) {
     let value = row.data[key];
@@ -191,14 +201,17 @@ export async function portalView(db: AdminClient, row: AppRecord): Promise<Porta
     }
     data[key] = value ?? null;
   }
+  if(row.kind==="estimate") {
+    for(const key of ["document_number","document_sender","document_terms","document_footer"]) data[key]=row.data[key]??null;
+  }
   data.timezone = row.data.timezone ?? null;
   data.payment_status = row.data.payment_status ?? null;
   return {
-    id:row.id,kind:row.kind,title:row.title,status:expired ? "expired" : row.status,amount_cents:row.amount_cents,
+    id:row.id,version:row.version,kind:row.kind,title:row.title,status:expired ? "expired" : row.status,amount_cents:row.amount_cents,
     paid_cents:numberValue(row.data.paid_cents),hold_until:row.hold_until,starts_at:row.starts_at,ends_at:row.ends_at,data,
     signature:stringValue(row.data.signed_name) || undefined,
     canAccept:!expired && entity.guestAccept?.from === row.status &&
-      (!row.data.valid_until || stringValue(row.data.valid_until) >= new Date().toISOString().slice(0,10)),
+      (!row.data.valid_until || stringValue(row.data.valid_until) >= localInput(now.toISOString(),stringValue(row.data.timezone)||"America/Los_Angeles").slice(0,10)),
     canCancel:!expired && !!entity.guestCancel?.includes(row.status),
     canMessage:["reservation","ticket","event","inquiry","request","enrollment"].includes(row.kind) &&
       !["cancelled","refunded","closed","completed","expired"].includes(row.status),
@@ -208,18 +221,23 @@ export async function portalView(db: AdminClient, row: AppRecord): Promise<Porta
   };
 }
 
-export async function portalAction(token: string, command: "accept"|"cancel"|"waiver"|"message", text: string) {
+export async function portalAction(token: string, command: "accept"|"cancel"|"waiver"|"message", text: string, version?:number, agreement?:boolean) {
   const db = admin();
   const row = await portalRecord(db,token);
   const entity = entityFor(row.kind);
   const view = await portalView(db,row);
+  const portal_hash=tokenHash(token);
+  if(command==="accept" || command==="waiver") {
+    if(version!==row.version) throw new AppError("This item changed. Review the current terms before signing.",409,"STALE");
+    if(agreement!==true) throw new AppError("Confirm that you agree to the displayed terms.");
+  }
   if (command === "message" && view.canMessage && text.trim()) {
     if (row.kind === "reservation") {
       const prepared = await prepareRecord(db,{kind:"change_request",title:"Guest change · " + row.title.slice(0,150),
         data:{reservation:row.id,customer:row.customer_id,location:row.location_id,details:text}});
       await writePrepared(db,prepared,undefined,{origin:"guest"});
     } else {
-      must(await db.from("app_events").insert({record_id:row.id,type:"guest_message",detail:{message:text}}));
+      must(await db.rpc("app_guest_message",{p_hash:portal_hash,p_record:row.id,p_text:text}));
     }
     return {message:"Your message was shared."};
   }
@@ -228,7 +246,9 @@ export async function portalAction(token: string, command: "accept"|"cancel"|"wa
       status:entity.guestAccept!.to,version:row.version},row);
     prepared.row.data.signed_name = text;
     prepared.row.data.signed_at = new Date().toISOString();
-    await writePrepared(db,prepared,undefined,{origin:"guest",signature:text});
+    prepared.row.data.signed_version = row.version;
+    prepared.row.data.signed_agreement = true;
+    await writePrepared(db,prepared,undefined,{origin:"guest",signature:text,signed_version:row.version,portal_hash});
     return {message:labelFor(entity.guestAccept!.to) + "."};
   }
   if (command === "waiver" && view.canWaive && text.trim()) {
@@ -236,13 +256,13 @@ export async function portalAction(token: string, command: "accept"|"cancel"|"wa
       data:{waiver_signed:true}},row);
     prepared.row.data.waiver_name = text;
     prepared.row.data.waiver_at = new Date().toISOString();
-    await writePrepared(db,prepared,undefined,{origin:"guest",waiver:text});
+    await writePrepared(db,prepared,undefined,{origin:"guest",waiver:text,portal_hash});
     return {message:"Waiver recorded."};
   }
   if (command === "cancel" && view.canCancel) {
     const status = entity.states.includes("cancelled") ? "cancelled" : "archived";
     const prepared = await prepareRecord(db,{kind:row.kind,title:row.title,status,version:row.version},row);
-    await writePrepared(db,prepared,undefined,{origin:"guest",note:text});
+    await writePrepared(db,prepared,undefined,{origin:"guest",note:text,portal_hash});
     return {message:"Cancellation recorded. Any refund will be handled by the business."};
   }
   throw new AppError("This action is no longer available.",409,"STATUS");

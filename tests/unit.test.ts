@@ -214,3 +214,22 @@ test("Twilio consent uses the verified inbound Message resource time", async (t)
   response = new Response(null, { status: 503 });
   assert.equal(await twilioInboundMessageTime(message.sid, message.from), null);
 });
+
+test("a guest estimate shows the reviewed version and configured terms", async () => {
+  const {portalView}=await import("../lib/intake");
+  const record=sampleRecord({kind:"estimate",status:"sent",version:4,
+    data:{document_terms:"Payment due upon completion.",document_footer:"Thank you.",valid_until:"2099-01-01",timezone:"America/Los_Angeles"}});
+  const view=await portalView({} as Parameters<typeof portalView>[0],record);
+  assert.equal(view.version,4);
+  assert.equal(view.data.document_terms,"Payment due upon completion.");
+  assert.equal(view.data.document_footer,"Thank you.");
+  assert.equal(view.canAccept,true);
+});
+
+test("estimate expiry follows the local calendar day",async()=>{
+  const {portalView}=await import("../lib/intake");
+  const row=sampleRecord({kind:"estimate",status:"sent",data:{valid_until:"2026-12-22",timezone:"America/Los_Angeles"}});
+  const db={} as Parameters<typeof portalView>[0];
+  assert.equal((await portalView(db,row,new Date("2026-12-23T07:59:00Z"))).canAccept,true);
+  assert.equal((await portalView(db,row,new Date("2026-12-23T08:00:00Z"))).canAccept,false);
+});

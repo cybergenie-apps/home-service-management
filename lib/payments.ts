@@ -4,7 +4,7 @@ import { admin, appOrigin, first, integrationsMode, must } from "./database";
 import { allowedPayments } from "./payment-rules";
 import { assertManager, assertReader, entityFor, recordById } from "./records";
 import { AppError } from "./validation";
-import { portalRecord } from "./intake";
+import { portalRecord, tokenHash } from "./intake";
 
 function stripeClient() {
   const key = integrationsMode() === "demo" ? "sk_test_local" : process.env.STRIPE_SECRET_KEY;
@@ -48,7 +48,7 @@ export async function beginCheckout(
   if (mode !== "demo") webhookSecret();
   const charge = first(must(await db.rpc("app_begin_payment",{
     p_record:row.id,p_version:row.version,p_purpose:rule.purpose,p_amount:rule.amount,
-    p_period:period,p_target:rule.target ?? null,
+    p_period:period,p_target:rule.target ?? null,p_portal_hash:input.token?tokenHash(input.token):null,
   })) as Charge | Charge[]);
   if (mode === "demo") return {payment:charge.id,amount:charge.amount,mode:"demo" as const,url:null};
   if (charge.checkout_url) return {payment:charge.id,amount:charge.amount,mode:"stripe" as const,url:charge.checkout_url};

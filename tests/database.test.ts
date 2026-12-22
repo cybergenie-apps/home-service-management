@@ -184,3 +184,25 @@ try {
   must(await db.from("app_payments").delete().eq("record_id",invoice.id));
   must(await db.from("app_records").delete().eq("id",invoice.id));
 }
+
+{
+  const customer=first(must(await db.from("app_records").insert({kind:"customer",title:"Synthetic link recipient",status:"active",
+    data:{email:"original@example.test"}}).select("*").single())) as AppRecord;
+  const record=first(must(await db.from("app_records").insert({kind:"request",title:"Synthetic shared request",status:"new",customer_id:customer.id})
+    .select("*").single())) as AppRecord;
+  const key=randomUUID();
+  try {
+    must(await db.from("app_portal_links").insert({token_hash:key,record_id:record.id,expires_at:new Date(Date.now()+60000).toISOString()}));
+    const lookup=()=>db.rpc("app_portal_record",{p_hash:key});
+    assert.equal(must(await lookup()).length,1);
+    assert.ok((await anon.rpc("app_portal_record",{p_hash:key})).error);
+    must(await db.from("app_records").update({title:"Updated request"}).eq("id",record.id));
+    assert.equal(must(await lookup()).length,1);
+    must(await db.from("app_records").update({data:{email:"replacement@example.test"}}).eq("id",customer.id));
+    assert.equal(must(await lookup()).length,0);
+    assert.match((await db.rpc("app_guest_message",{p_hash:key,p_record:record.id,p_text:"Synthetic reply"})).error?.message??"",/NOT_FOUND/);
+  } finally {
+    must(await db.from("app_records").delete().eq("id",record.id));
+    must(await db.from("app_records").delete().eq("id",customer.id));
+  }
+}

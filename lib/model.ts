@@ -28,6 +28,7 @@ export type AppRecord = {
   hold_until: string | null;
   amount_cents: number;
   version: number;
+  access_generation?: string;
   created_at: string;
   updated_at: string;
 };
@@ -65,6 +66,10 @@ export type MessageRow = {
   attempts: number;
   document_snapshot?:AppRecord[]|null;
   document_cc?:string|null;
+  recipient_customer_id?:string|null;
+  record_generation?:string|null;
+  contact_generation?:string|null;
+  portal_expires_at?:string|null;
   delivery_history?:{attempt:number;status:string;error:string|null}[];
 };
 export type Charge = {
@@ -197,6 +202,7 @@ export type PublicOffer = {
 
 export type PortalView = {
   id: string;
+  version: number;
   title: string;
   kind: string;
   status: string;

@@ -5,7 +5,7 @@ import Link from "next/link";
 import { definition } from "@/lib/definition";
 import type { AppDefinition, PaymentPurpose, PortalView } from "@/lib/model";
 import { stringValue } from "@/lib/model";
-import { displayDate, displayDetail, Failure, Glyph, lineItems, messageOf, Money, requestJson, sendFile, Status } from "./ui";
+import { ApiError, displayDate, displayDetail, Failure, Glyph, lineItems, messageOf, Money, requestJson, sendFile, Status } from "./ui";
 
 const app:AppDefinition = definition;
 type PortalCommand = "accept" | "waiver" | "message" | "cancel";
@@ -19,6 +19,7 @@ export function PublicPortal({token}:{token:string}) {
   const [busy,setBusy] = useState(false);
   const [command,setCommand] = useState<PortalCommand|null>(null);
   const [formText,setFormText] = useState("");
+  const [agreement,setAgreement] = useState(false);
   const [checkout,setCheckout] = useState<Checkout|null>(null);
   const route = "portal?token="+encodeURIComponent(token);
   useEffect(() => {
@@ -37,10 +38,16 @@ export function PublicPortal({token}:{token:string}) {
     event.preventDefault();
     setBusy(true);setError("");setNotice("");
     try {
-      const result = await requestJson<{message:string}>("portal",{token,command,text:formText});
+      const result = await requestJson<{message:string}>("portal",{token,command,text:formText,version:record?.version,agreement});
       setView(await requestJson<PortalView>(route));
-      setNotice(result.message);setCommand(null);setFormText("");
-    } catch(error) { setError(messageOf(error)); }
+      setNotice(result.message);setCommand(null);setFormText("");setAgreement(false);
+    } catch(error) {
+      setError(messageOf(error));
+      if(error instanceof ApiError && (error.code==="STALE"||error.status===404)) {
+        setAgreement(false);setFormText("");setCommand(null);
+        try {setView(await requestJson<PortalView>(route));} catch {setView(null);}
+      }
+    }
     finally {setBusy(false);}
   }
   async function startPayment(purpose:PaymentPurpose) {
@@ -104,7 +111,11 @@ export function PublicPortal({token}:{token:string}) {
         {lines.length > 0 ? <div className="line-summary">
           {lines.map((line,index) => <div key={index}><span>{line.description} × {line.quantity}</span><strong>{Money(line.unit_cents*line.quantity)}</strong></div>)}
         </div>:null}
-        {record.amount_cents > 0 ? <div className="totals">
+        {record.kind==="estimate" ? <dl className="read-grid">
+          {(["document_number","document_sender","document_terms","document_footer"] as const).map((key,index)=>record.data[key]?
+            <div key={key} className="wide"><dt>{["Reference","Prepared by","Terms","Additional information"][index]}</dt><dd>{stringValue(record.data[key])}</dd></div>:null)}
+        </dl>:null}
+        {record.amount_cents > 0 || record.kind==="estimate" ? <div className="totals">
           <div><span>Total</span><strong>{Money(record.amount_cents)}</strong></div>
           <div><span>Paid</span><strong>{Money(record.paid_cents)}</strong></div>
           <div><span>Balance</span><strong>{Money(Math.max(0,record.amount_cents-record.paid_cents))}</strong></div>
@@ -113,8 +124,8 @@ export function PublicPortal({token}:{token:string}) {
         {record.status === "waitlisted" ? <p className="notice">You’re on the waitlist. The studio can move you into a spot when one opens.</p>:null}
       </article>
       <div className="actions portal-actions">
-        {record.canAccept ? <button className="button primary" onClick={() => {setCommand("accept");setFormText("");}}>{entity.guestAccept?.label}</button> : null}
-        {record.canWaive ? <button className="button primary" onClick={() => {setCommand("waiver");setFormText("");}}>Sign waiver</button> : null}
+        {record.canAccept ? <button className="button primary" onClick={() => {setCommand("accept");setFormText("");setAgreement(false);}}>{entity.guestAccept?.label}</button> : null}
+        {record.canWaive ? <button className="button primary" onClick={() => {setCommand("waiver");setFormText("");setAgreement(false);}}>Sign waiver</button> : null}
         {!checkout ? record.payments.map((payment) => <button key={payment.purpose} className="button primary" disabled={busy}
           onClick={() => startPayment(payment.purpose)}>{payment.label} · {Money(payment.amount)}</button>) : null}
         {record.canMessage ? <button className="button subtle" onClick={() => {setCommand("message");setFormText("");}}>
@@ -134,7 +145,7 @@ export function PublicPortal({token}:{token:string}) {
           command === "message" ? "Send your update" : "Confirm cancellation"}</h2>
         {command === "accept" || command === "waiver" ? <>
           <label className="field"><span>Full name</span><input value={formText} onChange={(event) => setFormText(event.target.value)} required maxLength={120}/></label>
-          <label className="toggle-line"><input type="checkbox" required/><span>I agree to the terms shown above.</span></label>
+          <label className="toggle-line"><input type="checkbox" required checked={agreement} onChange={event=>setAgreement(event.target.checked)}/><span>I agree to the terms shown above.</span></label>
         </> : <label className="field"><span>{command === "cancel" ? "Reason (optional)" : "Message"}</span><textarea rows={4}
           value={formText} onChange={(event) => setFormText(event.target.value)} required={command === "message"} maxLength={1500}/></label>}
         <div className="actions"><button type="submit" className="button primary" disabled={busy}>
