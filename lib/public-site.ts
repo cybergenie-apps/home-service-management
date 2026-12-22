@@ -13,7 +13,7 @@ export function publicSiteConfig(host?:string|null,env:Record<string,string|unde
   const publicOrigin=origin&&origin.pathname==="/"&&!origin.search&&!origin.hash&&hostname.includes(".")&&
     !isIP(hostname)&&![".localhost",".local",".internal",".test",".invalid",".example"].some(suffix=>hostname.endsWith(suffix))
     ?origin:null;
-  const indexable=env.PUBLIC_SITE_INDEXABLE==="true"&&!!name&&!!publicOrigin&&
+  const indexable=env.PUBLIC_SITE_INDEXABLE==="true"&&env.NODE_ENV==="production"&&!!name&&!!publicOrigin&&
     env.INTEGRATIONS_MODE!=="demo"&&(!env.VERCEL_ENV||env.VERCEL_ENV==="production")&&
     host?.toLowerCase()===publicOrigin.host.toLowerCase();
   return {

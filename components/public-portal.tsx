@@ -41,17 +41,17 @@ export function PublicPortal({token}:{token:string}) {
     try {
       const messageKey="home-service:guest-message:"+record?.id;
       if(command==="message") {
-        messageRequest.current??=sessionStorage.getItem(messageKey)??crypto.randomUUID();
-        sessionStorage.setItem(messageKey,messageRequest.current);
+        try{messageRequest.current??=sessionStorage.getItem(messageKey)??crypto.randomUUID();sessionStorage.setItem(messageKey,messageRequest.current);}
+        catch{messageRequest.current??=crypto.randomUUID();}
       }
-      const result = await requestJson<{message:string}>("portal",{token,command,text:formText,version:record?.version,agreement,request:command==="message"?messageRequest.current:undefined});
-      if(command==="message"){messageRequest.current=null;sessionStorage.removeItem(messageKey);}
-      setView(await requestJson<PortalView>(route));
+      const result = await requestJson<{message:string}>("portal",{token,command,text:formText,version:record?.version,agreement,reviewDigest:record?.reviewDigest,request:command==="message"?messageRequest.current:undefined});
+      if(command==="message"){messageRequest.current=null;try{sessionStorage.removeItem(messageKey);}catch{}}
       setNotice(result.message);setCommand(null);setFormText("");setAgreement(false);
+      try{setView(await requestJson<PortalView>(route));}catch{setView(null);setError("Your update was recorded. Refresh to see the latest details.");}
     } catch(error) {
       setError(messageOf(error));
       if(error instanceof ApiError && (error.code==="STALE"||error.status===404)) {
-        if(command==="message"&&error.code==="STALE"){messageRequest.current=null;sessionStorage.removeItem("home-service:guest-message:"+record?.id);}
+        if(command==="message"&&error.code==="STALE"){messageRequest.current=null;try{sessionStorage.removeItem("home-service:guest-message:"+record?.id);}catch{}}
         setAgreement(false);setFormText("");setCommand(null);
         try {setView(await requestJson<PortalView>(route));} catch {setView(null);}
       }
@@ -128,6 +128,7 @@ export function PublicPortal({token}:{token:string}) {
           <div><span>Paid</span><strong>{Money(record.paid_cents)}</strong></div>
           <div><span>Balance</span><strong>{Money(Math.max(0,record.amount_cents-record.paid_cents))}</strong></div>
         </div> : null}
+        {record.data.payment_status==="needs_review"?<p className="notice" role="status">The business is reviewing a payment. The balance may change after reconciliation.</p>:null}
         {record.signature ? <p className="notice">Accepted by {record.signature}.</p>:null}
         {record.status === "waitlisted" ? <p className="notice">You’re on the waitlist. The studio can move you into a spot when one opens.</p>:null}
       </article>

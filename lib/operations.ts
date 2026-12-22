@@ -22,6 +22,7 @@ export async function recordDetails(profile:Profile,id:string) {
     .eq("record_id",id).order("created_at",{ascending:false}).limit(30)) as FileRow[];
   if (profile.role === "customer") return {view:await portalView(db,row),files:[],events:[],messages:[],payments:[]};
   let eventQuery = db.from("app_events").select("id,actor_id,type,detail,created_at").eq("record_id",id);
+  if(profile.role==="staff"&&profile.location_id&&row.access_changed_at)eventQuery=eventQuery.gte("created_at",row.access_changed_at);
   if (profile.role === "vendor") eventQuery = eventQuery.in("type",["created","status_changed","updated"]);
   const events = must(await eventQuery.order("id",{ascending:false}).limit(30)) as EventRow[];
   if (profile.role === "vendor" || profile.role==="technician") return {files,events:events.filter(event=>
@@ -31,7 +32,9 @@ export async function recordDetails(profile:Profile,id:string) {
     db.from("app_payments").select("*").eq("record_id",id).order("created_at",{ascending:false}).limit(20),
     db.from("app_credit_uses").select("pass_id").eq("pass_id",id).eq("cycle",row.data.credit_cycle ?? 0),
   ]);
-  const messages=must(messageResult) as MessageRow[];
+  const history=must(messageResult) as MessageRow[];
+  const scoped=profile.role==="staff"&&!!profile.location_id;
+  const messages=scoped?history.filter(job=>job.record_generation===row.access_generation&&job.recipient_customer_id===row.customer_id):history;
   const payments=must(paymentResult) as Charge[];
   const pending=payments.length?must(await db.from("app_refund_requests").select("id,payment_id,requested_amount,amount,status")
     .in("payment_id",payments.map(payment=>payment.id)).in("status",["pending","submitted"]))??[]:[];
@@ -203,7 +206,7 @@ export async function processScheduledRecords() {
           data:Object.fromEntries(Object.entries(conversion.copy).map(([destination,source])=>[
             destination,copiedValue(target,destination,source==="$id"?row.id:row.data[source]),
           ]))});
-        const saved=await writePrepared(db,next,undefined,{origin:"recurring",plan_id:row.id,plan_due:due});
+        const saved=await writePrepared(db,next,undefined,{origin:"recurring",plan_id:row.id,plan_due:due,plan_version:row.version});
         if(saved.id===next.row.id)visits++;
       } catch(error) {
         if(!(error instanceof AppError&&error.code==="STALE"))console.warn("Could not prepare recurring visit");

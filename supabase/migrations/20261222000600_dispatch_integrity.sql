@@ -74,9 +74,9 @@ begin
     raise exception 'STALE: The linked customer changed. Refresh and queue the message again.';
   end if;
   insert into public.app_messages(record_id,channel,recipient,subject,body,due_at,dedup_key,document_snapshot,
-    document_token_hash,document_expires_at,document_cc,recipient_customer_id,record_generation,contact_generation,portal_expires_at,request_digest,workflow_guard)
+    document_token_hash,document_expires_at,document_cc,recipient_customer_id,record_generation,contact_generation,portal_expires_at,portal_token_hash,request_digest,workflow_guard)
   values(m.record_id,m.channel,m.recipient,m.subject,m.body,m.due_at,m.dedup_key,m.document_snapshot,
-    m.document_token_hash,m.document_expires_at,m.document_cc,m.recipient_customer_id,m.record_generation,m.contact_generation,m.portal_expires_at,m.request_digest,m.workflow_guard)
+    m.document_token_hash,m.document_expires_at,m.document_cc,m.recipient_customer_id,m.record_generation,m.contact_generation,m.portal_expires_at,p_portal_hash,m.request_digest,m.workflow_guard)
   on conflict(dedup_key) do nothing;
   if not found then
     if not exists(select 1 from public.app_messages where dedup_key=m.dedup_key and record_id=m.record_id
@@ -93,4 +93,86 @@ begin
 end
 $$;
 
+create function public.app_message_guard_current(item public.app_records,guard jsonb) returns boolean
+language plpgsql stable set search_path=public,pg_catalog as $$
+declare entry record;
+begin
+  if guard is null then return true; end if;
+  for entry in select key,value from jsonb_each(guard) loop
+    if entry.key='collect_invoice' then
+      if item.kind<>'invoice' or item.status not in ('open','overdue') or item.amount_cents<=public.app_invoice_total(item.id)
+        or item.data->>'payment_status'='needs_review' then return false; end if;
+    elsif entry.key='starts_at' then
+      if item.starts_at is distinct from (entry.value#>>'{}')::timestamptz then return false; end if;
+    elsif entry.key='ends_at' then
+      if item.ends_at is distinct from (entry.value#>>'{}')::timestamptz then return false; end if;
+    elsif entry.key='status' then
+      if to_jsonb(item.status) is distinct from entry.value then return false; end if;
+    elsif coalesce(item.data->entry.key,'null'::jsonb) is distinct from entry.value then return false;
+    end if;
+  end loop;
+  return true;
+end
+$$;
 
+create function public.app_reserve_message(p_id uuid,p_attempt integer,p_mode text) returns text
+language plpgsql set search_path=public,pg_catalog as $$
+declare job public.app_messages; item public.app_records; contact public.app_records;
+begin
+  select * into job from public.app_messages where id=p_id;
+  if job.id is null then return 'lost'; end if;
+  if job.channel='sms' then perform pg_advisory_xact_lock(hashtextextended(job.recipient,83)); end if;
+  if not public.app_recipient_current(job.record_id,job.recipient_customer_id,job.record_generation,job.contact_generation) then
+    return 'suppressed';
+  end if;
+  select * into job from public.app_messages where id=p_id and status='sending' and attempts=p_attempt for update;
+  if job.id is null then return 'lost'; end if;
+  select * into item from public.app_records where id=job.record_id;
+  select * into contact from public.app_records where id=job.recipient_customer_id;
+  if not public.app_message_guard_current(item,job.workflow_guard) or job.portal_expires_at<=clock_timestamp()
+    or job.portal_token_hash is not null and not exists(select 1 from public.app_portal_links
+      where token_hash=job.portal_token_hash and record_id=job.record_id and expires_at>clock_timestamp())
+    or job.channel='email' and job.recipient is distinct from contact.data->>'email'
+    or job.channel='sms' and (job.recipient<>public.app_consent_phone(contact.data->>'phone')
+      or not public.app_sms_consent_current(job.record_id,contact.id)
+      or exists(select 1 from public.app_sms_opt_out where phone=job.recipient and active)) then
+    return 'suppressed';
+  end if;
+  if p_mode<>'live' then return 'ready'; end if;
+  if job.channel='email' then
+    if job.submitted_at<=now()-interval '23 hours' then return 'held'; end if;
+    update public.app_messages set submitted_at=coalesce(submitted_at,now()) where id=job.id;
+  else
+    update public.app_messages set status='unconfirmed',leased_at=null,submitted_at=now(),
+      last_error='Provider delivery has not been confirmed.' where id=job.id;
+  end if;
+  return 'ready';
+end
+$$;
+
+create function public.app_revoke_message_links(p_actor uuid,p_record uuid,p_message uuid) returns void
+language plpgsql set search_path=public,pg_catalog as $$
+declare job public.app_messages; hash text; legacy_token text;
+begin
+  if not exists(select 1 from public.app_profiles where id=p_actor and active and role in ('owner','manager')) then
+    raise exception 'ACCESS: This action requires a manager.';
+  end if;
+  perform id from public.app_records where id=p_record for update;
+  select * into job from public.app_messages where id=p_message and record_id=p_record for update;
+  if job.id is null then raise exception 'NOT_FOUND: Message unavailable.'; end if;
+  hash:=job.portal_token_hash;
+  if hash is null then
+    legacy_token:=substring(job.body from '/portal/([A-Za-z0-9_-]{43})');
+    if legacy_token is not null then hash:=encode(sha256(convert_to(legacy_token,'UTF8')),'hex'); end if;
+  end if;
+  update public.app_portal_links set expires_at=least(expires_at,now()) where token_hash=hash and record_id=p_record;
+  update public.app_messages set document_expires_at=least(document_expires_at,now()),portal_expires_at=least(portal_expires_at,now()),
+    status=case when status in ('queued','retry') or status='sending' and submitted_at is null then 'suppressed' else status end
+    where id=job.id;
+  insert into public.app_events(record_id,actor_id,type,detail) values(p_record,p_actor,'customer_links_revoked',jsonb_build_object('message',job.id));
+end
+$$;
+revoke all on function public.app_message_guard_current(public.app_records,jsonb),public.app_reserve_message(uuid,integer,text),
+  public.app_revoke_message_links(uuid,uuid,uuid) from public,anon,authenticated;
+grant execute on function public.app_message_guard_current(public.app_records,jsonb),public.app_reserve_message(uuid,integer,text),
+  public.app_revoke_message_links(uuid,uuid,uuid) to service_role;

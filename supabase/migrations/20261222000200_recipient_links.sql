@@ -1,5 +1,5 @@
 -- Capabilities refer to the authorization at issuance, independently of routine record edits.
-alter table public.app_records add column access_generation uuid not null default gen_random_uuid();
+alter table public.app_records add column access_generation uuid not null default gen_random_uuid(),add column access_changed_at timestamptz not null default now();
 alter table public.app_portal_links
   add column recipient_customer_id uuid,
   add column record_generation uuid,
@@ -8,7 +8,7 @@ alter table public.app_messages
   add column recipient_customer_id uuid,
   add column record_generation uuid,
   add column contact_generation uuid,
-  add column portal_expires_at timestamptz;
+  add column portal_expires_at timestamptz,add column portal_token_hash text;
 
 -- The original recipient of an older live link cannot be established safely.
 update public.app_portal_links set expires_at=least(expires_at,now());
@@ -23,7 +23,7 @@ begin
     or old.kind='customer' and (old.data->>'email' is distinct from new.data->>'email'
       or old.data->>'phone' is distinct from new.data->>'phone'
       or old.title is distinct from new.title or old.status is distinct from new.status) then
-    new.access_generation:=gen_random_uuid();
+    new.access_generation:=gen_random_uuid();new.access_changed_at:=clock_timestamp();
   end if;
   return new;
 end
@@ -121,9 +121,9 @@ begin
     raise exception 'STALE: The linked customer changed. Refresh and queue the message again.';
   end if;
   insert into public.app_messages(record_id,channel,recipient,subject,body,due_at,dedup_key,document_snapshot,
-    document_token_hash,document_expires_at,document_cc,recipient_customer_id,record_generation,contact_generation,portal_expires_at)
+    document_token_hash,document_expires_at,document_cc,recipient_customer_id,record_generation,contact_generation,portal_expires_at,portal_token_hash)
   values(m.record_id,m.channel,m.recipient,m.subject,m.body,m.due_at,m.dedup_key,m.document_snapshot,
-    m.document_token_hash,m.document_expires_at,m.document_cc,m.recipient_customer_id,m.record_generation,m.contact_generation,m.portal_expires_at)
+    m.document_token_hash,m.document_expires_at,m.document_cc,m.recipient_customer_id,m.record_generation,m.contact_generation,m.portal_expires_at,p_portal_hash)
   on conflict(dedup_key) do nothing;
   if not found then return false; end if;
   if p_portal_hash is not null then
@@ -144,3 +144,65 @@ grant execute on function public.app_recipient_current(uuid,uuid,uuid,uuid),publ
   public.app_save_record(uuid,jsonb,uuid[],integer,uuid,jsonb),
   public.app_begin_payment(uuid,integer,text,integer,text,text,text),
   public.app_enqueue_customer_message(jsonb,text) to service_role;
+
+create or replace function public.app_set_document_number()
+returns trigger language plpgsql set search_path = public, pg_catalog as $$
+declare
+  document_prefix text;
+  next_number bigint;
+  defaults jsonb;
+  field text;
+begin
+  if new.kind not in ('job','invoice','estimate') then return new; end if;
+  if tg_op = 'UPDATE' then
+    foreach field in array array['document_number','document_footer','document_terms','document_cc','document_logo','document_sender'] loop
+      new.data:=new.data-field;
+      if old.data ? field then new.data:=new.data||jsonb_build_object(field,old.data->field); end if;
+    end loop;
+    return new;
+  end if;
+  if exists(select 1 from public.app_records where id=new.id) then return new; end if;
+  select data into defaults from public.app_records where kind='document_settings' and status='active'
+    order by created_at desc,id desc limit 1;
+  if new.kind in ('job','invoice') then
+    update public.app_document_sequence set last_number=last_number+1 where kind=new.kind
+      returning last_number into next_number;
+    document_prefix := upper(regexp_replace(coalesce(defaults->>(new.kind||'_prefix'),''),'[^A-Za-z0-9]','','g'));
+    document_prefix := coalesce(nullif(left(document_prefix,10),''),case when new.kind='job' then 'JOB' else 'INV' end);
+    new.data := new.data || jsonb_build_object('document_number',document_prefix||'-'||next_number::text);
+  end if;
+  if new.kind in ('estimate','invoice') then
+    new.data := new.data || jsonb_strip_nulls(jsonb_build_object('document_footer',defaults->>'footer',
+      'document_terms',defaults->>'payment_terms','document_cc',defaults->>'cc'));
+    new.data := new.data || jsonb_strip_nulls(jsonb_build_object('document_logo',nullif(defaults->>'logo_url',''),
+      'document_sender',nullif(defaults->>'sender_name','')));
+  end if;
+  return new;
+end;
+$$;
+
+create function public.app_lock_estimate_terms() returns trigger
+language plpgsql set search_path=public,pg_catalog as $$
+declare field text;
+begin
+  if new.kind<>'estimate' then return new; end if;
+  if tg_op='UPDATE' and (old.status='accepted' or old.data->>'accepted_terms_locked'='true' or coalesce(old.data->>'signed_name','')<>'') then
+    if new.title is distinct from old.title or new.customer_id is distinct from old.customer_id
+      or new.location_id is distinct from old.location_id or new.amount_cents is distinct from old.amount_cents then
+      raise exception 'SIGNATURE: Create a revised estimate for changed accepted terms.';
+    end if;
+    foreach field in array array['customer','location','service','site','address','amount','line_items','tax_percent','fees','discount',
+      'valid_until','notes','document_terms','document_footer','document_sender','signed_name','signed_at','signed_version',
+      'signed_agreement','signed_review_digest','signed_service_label','signed_customer_name','signed_customer_id','signed_contact_generation'] loop
+      if coalesce(new.data->field,'null'::jsonb) is distinct from coalesce(old.data->field,'null'::jsonb) then
+        raise exception 'SIGNATURE: Create a revised estimate for changed accepted terms.';
+      end if;
+    end loop;
+    new.data:=new.data||jsonb_build_object('accepted_terms_locked',true);
+  elsif new.status='accepted' then new.data:=new.data||jsonb_build_object('accepted_terms_locked',true);
+  end if;
+  return new;
+end
+$$;
+create trigger app_lock_estimate_terms before insert or update on public.app_records
+  for each row execute function public.app_lock_estimate_terms();

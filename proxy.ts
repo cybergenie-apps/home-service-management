@@ -28,6 +28,5 @@ export function proxy(request:NextRequest) {
 }
 
 export const config={
-  matcher:[{source:"/((?!api/|auth/|_next/static|_next/image|favicon.ico|robots.txt|sitemap.xml|cyber-genie.png).*)",
-    missing:[{type:"header",key:"next-router-prefetch"},{type:"header",key:"purpose",value:"prefetch"}]}],
+  matcher:["/((?!api/|auth/|_next/static|_next/image|favicon.ico|robots.txt|sitemap.xml|cyber-genie.png).*)"],
 };

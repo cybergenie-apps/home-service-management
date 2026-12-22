@@ -174,6 +174,14 @@ export async function prepareRecord(
   if (profileLocation && !previous && entity.fields.some((field) => field.key === "location") && !input.data?.location) {
     input.data = {...input.data, location:profileLocation};
   }
+  if(entity.parent&&!referenceId(input.data?.location??previous?.data.location)&&!profileLocation) {
+    const parent=referenceId(input.data?.[entity.parent]??previous?.data[entity.parent]);
+    if(parent) {
+      const linked=await recordById(db,parent);
+      if(profile)await assertReferenceAccess(db,profile,linked);
+      if(linked.location_id)input.data={...input.data,location:linked.location_id};
+    }
+  }
   if(entity.key==="job"&&!referenceId(input.data?.location??previous?.data.location)&&!profileLocation) {
     const ids=valueArray(input.data?.technicians??previous?.data.technicians);
     const links=await Promise.all(ids.map(id=>recordById(db,id)));
@@ -186,7 +194,8 @@ export async function prepareRecord(
   if(entity.key==="customer"&&data.sms_consent===true&&previous?.data.sms_consent!==true) {
     if(!e164(stringValue(data.phone))) throw new AppError("Enter a valid mobile number before recording SMS permission.");
     data.sms_consent_source=profile?"operator":"local-fixture";
-    data.sms_consent_subject=profile?.id??"local-demo";
+    data.sms_consent_subject="customer";
+    data.sms_consent_recorded_by=profile?.id??"local-demo";
   }
   if(entity.key==="status_label") {
     if(!entityFor(stringValue(data.target)).states.includes(stringValue(data.stage)))
@@ -347,7 +356,7 @@ export async function prepareRecord(
   if (entity.key === "enrollment" && occurrence && !data.pass && numberValue(data.amount) === 0) amount = occurrence.amount_cents;
   if (numberValue(data.deposit) > amount) throw new AppError("The deposit cannot exceed the total.");
 
-  if (previous?.data.signed_name &&
+  if (previous&&(previous.data.signed_name||previous.kind==="estimate"&&(previous.status==="accepted"||previous.data.accepted_terms_locked===true)) &&
     (draft.title!==previous.title || customer!==previous.customer_id || location!==previous.location_id ||
     ["amount","line_items","tax_percent","fees","discount","deposit","contract","notes","starts_at","ends_at","guests","spaces","menus","package",
       "customer","service","site","address","valid_until","document_terms","document_footer","document_sender"]
@@ -387,6 +396,16 @@ function canonicalDraft(value:unknown):unknown {
   return value;
 }
 
+export async function readRecordAttempt(profile:Profile,requestId:string) {
+  assertOperator(profile);
+  const db=admin();
+  const prior=must(await db.from("app_record_requests").select("record_id").eq("actor_id",profile.id).eq("request_id",requestId).maybeSingle());
+  if(!prior)return {record:null};
+  const row=await recordById(db,prior.record_id);
+  assertReader(profile,row);
+  return {record:visibleRecord(profile,row)};
+}
+
 export async function saveRecord(draft: RecordDraft, profile: Profile) {
   const db = admin();
   const event:RecordData={};
@@ -401,7 +420,7 @@ export async function saveRecord(draft: RecordDraft, profile: Profile) {
   if(draft.occurrence) {
     if(draft.id||draft.kind!=="job"||draft.data?.plan!==draft.occurrence.plan)throw new AppError("Choose a service plan for this new visit.");
     assertOperator(profile);
-    event.plan_id=draft.occurrence.plan;event.plan_due=draft.occurrence.due;
+    event.plan_id=draft.occurrence.plan;event.plan_due=draft.occurrence.due;event.plan_version=draft.occurrence.version;
   }
   const previous = draft.id ? await recordById(db,draft.id) : undefined;
   if(previous) assertReader(profile,previous);

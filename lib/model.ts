@@ -29,6 +29,7 @@ export type AppRecord = {
   amount_cents: number;
   version: number;
   access_generation?: string;
+  access_changed_at?:string;
   operation_reused?:boolean;
   created_at: string;
   updated_at: string;
@@ -37,7 +38,7 @@ export type AppRecord = {
 export type RecordDraft = {
   id?: string;
   requestId?:string;
-  occurrence?:{plan:string;due:string};
+  occurrence?:{plan:string;due:string;version:number};
   kind: string;
   title: string;
   status?: string;
@@ -74,6 +75,7 @@ export type MessageRow = {
   record_generation?:string|null;
   contact_generation?:string|null;
   portal_expires_at?:string|null;
+  document_expires_at?:string|null;
   workflow_guard?:RecordData|null;
   delivery_history?:{attempt:number;status:string;error:string|null}[];
 };
@@ -225,6 +227,7 @@ export type PortalView = {
   canMessage: boolean;
   canWaive: boolean;
   signature?: string;
+  reviewDigest?:string;
   payments: { purpose: PaymentPurpose; label: string; amount: number }[];
 };
 

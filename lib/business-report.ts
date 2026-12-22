@@ -55,23 +55,26 @@ export async function businessReport(profile:Profile,query:URLSearchParams) {
   const detail=params.detail.trim().toLowerCase();
   const matches=(values:unknown[])=>!detail || values.some(value=>stringValue(value).toLowerCase().includes(detail));
   const metricsSource=Array.from(recordIndex.values());
-  let visits=0,remaining=0,overdue=0,cash=0;
+  let visits=0,remaining=0,overdue=0,cash=0,review=0;
   for(const row of metricsSource) {
     const technician=teamIndex.get(row.assignee_id??"")||"Unassigned";
     if(!matches([technician])) continue;
-    const open=["open","overdue"].includes(row.status);
+    const needsReview=row.kind==="invoice"&&row.data.payment_status==="needs_review";
+    if(needsReview)review++;
+    const open=["open","overdue"].includes(row.status)&&!needsReview;
     const value=row.kind==="invoice" && open?Math.max(0,row.amount_cents-numberValue(row.data.paid_cents)):0;
     const receipt=balances.get(row.id)??0;
     if(row.kind==="job" && inside(row.starts_at) && !["cancelled","archived"].includes(row.status)) visits++;
     else if(row.kind==="job")continue;
     remaining+=value;cash+=receipt;
     if(row.status==="overdue")overdue+=value;
-    rows.push({id:row.id,title:row.title,date:date.format(new Date(row.starts_at??row.created_at)),status:row.status,
+    rows.push({id:row.id,title:row.title,date:date.format(new Date(row.starts_at??row.created_at)),status:needsReview?"needs_review":row.status,
       group:row.kind==="invoice"?"Invoice":technician,count:null,capacity:null,value,cash:receipt});
   }
   metrics.push({label:"Visits scheduled",value:visits},{label:"Outstanding for matching invoices",value:remaining,money:true},
     {label:"Past due for matching invoices",value:overdue,money:true});
   if(reportCash)metrics.push({label:"Net receipts",value:cash,money:true});
+  if(review)metrics.push({label:"Invoices requiring payment review",value:review});
   rows.sort((a,b)=>b.date.localeCompare(a.date)||a.title.localeCompare(b.title));
   return {rows,metrics,scopeLimited:records.length>=1000,reportCash};
 }

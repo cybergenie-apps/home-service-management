@@ -21,6 +21,7 @@ import { Calendar, Dashboard, Team } from "./workspace-views";
 const app:AppDefinition = definition;
 type WorkspaceData = {profile:Profile;records:AppRecord[];team:Profile[];zone:string;mode:"live"|"demo"|"disabled"};
 type Editing = {key:string;kind:string;record?:AppRecord;initial?:RecordDraft};
+const pendingCreateKey=(profile:string,kind:string)=>"home-service:create:"+profile+":"+kind;
 
 import { DispatchBoard } from "./dispatch-board";
 
@@ -44,13 +45,30 @@ export function Workspace() {
 
   useEffect(() => {
     let active = true;
-    requestJson<WorkspaceData>("workspace").then((value) => {
+    requestJson<WorkspaceData>("workspace").then(async(value) => {
       if (!active) return;
       setData(value);
       try {setDark(localStorage.getItem("home-service-appearance-"+value.profile.id)==="dark");} catch {}
       const target = new URLSearchParams(window.location.search).get("record");
       const record = value.records.find(({id}) => id === target);
       if (record) {setScreen(record.kind);setEditing({key:record.id,kind:record.kind,record});}
+      else if(isOperator(value.profile)) {
+        try{
+          for(const entity of app.entities) {
+            const storage=pendingCreateKey(value.profile.id,entity.key);
+            const pending=sessionStorage.getItem(storage);
+            if(!pending)continue;
+            const info=JSON.parse(pending) as {requestId:string};
+            const result=await requestJson<{record:AppRecord|null}>("record/attempt?request="+encodeURIComponent(info.requestId));
+            if(result.record&&active){
+              sessionStorage.removeItem(storage);
+              setScreen(result.record.kind);setEditing({key:result.record.id,kind:result.record.kind,record:result.record});
+              setUpdate("Recovered the record saved by the previous creation attempt.");
+              break;
+            }
+          }
+        }catch{/* Keep the pending identity so the original creation can be retried. */}
+      }
     }).catch((error) => {
       if (!active) return;
       if (error instanceof ApiError && error.status === 401) router.replace("/sign-in");
@@ -103,7 +121,11 @@ export function Workspace() {
     setEditing({key:record.id,kind:record.kind,record});
   }
   function begin(kind:string,initial?:RecordDraft) {
-    const requestId=crypto.randomUUID();
+    let requestId=crypto.randomUUID();
+    if(data)try{
+      const stored=sessionStorage.getItem(pendingCreateKey(data.profile.id,kind));
+      if(stored)requestId=(JSON.parse(stored) as {requestId:string}).requestId;
+    }catch{}
     setEditing({key:requestId,kind,initial:{kind,title:"",...initial,requestId}});
   }
   function convert(record:AppRecord, action:Conversion) {
@@ -115,7 +137,7 @@ export function Workspace() {
       if (field && value !== undefined) next[destination]=fieldToDraft(field,value);
     }
     begin(action.target,{kind:action.target,title:record.title,status:action.status,data:next,
-      ...(record.kind==="plan"&&action.target==="job"?{occurrence:{plan:record.id,due:stringValue(record.data.next_due)}}:{})});
+      ...(record.kind==="plan"&&action.target==="job"?{occurrence:{plan:record.id,due:stringValue(record.data.next_due),version:record.version}}:{})});
   }
   async function saved(record:AppRecord) {
     setUpdate(labelFor(record.status) + " · " + record.title);

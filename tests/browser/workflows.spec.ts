@@ -802,3 +802,25 @@ test("customer pages enforce framing and script policies while the form loads",a
   const frame=page.frames().at(-1);
   await expect.poll(async()=>frame?.url(),{timeout:5000}).toMatch(/chrome-error|about:blank/);
 });
+
+test("a creation response lost before reload recovers the saved record",async({page})=>{
+  await signIn(page);
+  await page.getByTestId("nav-request").click();
+  await page.getByRole("button",{name:"New service request",exact:true}).click();
+  const title="Synthetic recovered creation "+randomUUID().slice(0,8);
+  await dialog(page).getByLabel("Name",{exact:true}).fill(title);
+  await page.route("**/api/record",async route=>{
+    if(route.request().method()==="POST"){
+      const result=await route.fetch();
+      expect(result.status()).toBe(201);
+      await route.abort("failed");
+    }else await route.continue();
+  });
+  await dialog(page).getByRole("button",{name:"Create service request",exact:true}).click();
+  await expect(dialog(page).getByRole("alert")).toBeVisible();
+  await page.unroute("**/api/record");
+  await page.reload();
+  await expect(dialog(page).getByRole("heading",{name:title,exact:true})).toBeVisible({timeout:30000});
+  const records=(await (await page.request.get("/api/workspace")).json()).records as AppRecord[];
+  expect(records.filter(row=>row.title===title)).toHaveLength(1);
+});

@@ -29,7 +29,7 @@ $$;
 
 create function public.app_local_today(p_data jsonb) returns date
 language sql stable set search_path=public,pg_catalog as $$
-  select (now() at time zone coalesce(nullif(p_data->>'timezone',''),'America/Los_Angeles'))::date
+  select (now() at time zone public.app_effective_zone(p_data))::date
 $$;
 
 alter function public.app_save_record(uuid,jsonb,uuid[],integer,uuid,jsonb) rename to app_save_record_v6;
@@ -58,7 +58,7 @@ begin
     select r.* into saved from public.app_records r join public.app_plan_occurrences o on o.record_id=r.id
       where o.plan_id=plan_key and o.due_on=due;
     if saved.id is null then
-      if plan.status<>'active' or (plan.data->>'next_due')::date is distinct from due
+      if plan.status<>'active' or plan.version is distinct from (p_event->>'plan_version')::integer or public.app_safe_date(plan.data->>'next_due') is distinct from due
         or plan.customer_id is distinct from (p_row->>'customer_id')::uuid
         or plan.location_id is not null and plan.location_id is distinct from (p_row->>'location_id')::uuid then
         raise exception 'STALE: The service plan changed. Refresh it before creating another visit.';
@@ -91,8 +91,8 @@ $$;
 create function public.app_due_service_plans(p_limit integer default 20) returns setof public.app_records
 language sql stable set search_path=public,pg_catalog as $$
   select p.* from public.app_records p where p.kind='plan' and p.status='active' and
-    (p.data->>'next_due')::date<=public.app_local_today(p.data) and not exists(
-      select 1 from public.app_plan_occurrences o where o.plan_id=p.id and o.due_on=(p.data->>'next_due')::date)
+    public.app_safe_date(p.data->>'next_due')<=public.app_local_today(p.data) and not exists(
+      select 1 from public.app_plan_occurrences o where o.plan_id=p.id and o.due_on=public.app_safe_date(p.data->>'next_due'))
     order by p.data->>'next_due',p.id limit greatest(1,least(p_limit,100))
 $$;
 
@@ -111,12 +111,12 @@ $$;
 create function public.app_due_invoice_reminders(p_limit integer default 30)
 returns table(record_id uuid,reminder_date date) language sql stable set search_path=public,pg_catalog as $$
   with eligible as (
-    select i.id,case when public.app_local_today(i.data)-(i.data->>'due_on')::date>=7
-      then (i.data->>'due_on')::date+7 else (i.data->>'due_on')::date end as milestone
+    select i.id,case when public.app_local_today(i.data)-public.app_safe_date(i.data->>'due_on')>=7
+      then public.app_safe_date(i.data->>'due_on')+7 else public.app_safe_date(i.data->>'due_on') end as milestone
     from public.app_records i join public.app_records c on c.id=i.customer_id and c.kind='customer' and c.status='active'
     where i.kind='invoice' and i.status in ('open','overdue') and i.data->>'payment_status' is distinct from 'needs_review'
       and i.amount_cents>coalesce((i.data->>'paid_cents')::integer,0)
-      and (i.data->>'due_on')::date<=public.app_local_today(i.data) and coalesce(c.data->>'email','')<>''
+      and public.app_safe_date(i.data->>'due_on')<=public.app_local_today(i.data) and coalesce(c.data->>'email','')<>''
   )
   select id,milestone from eligible where not exists(select 1 from public.app_messages
     where dedup_key='invoice:'||eligible.id::text||':'||eligible.milestone::text)

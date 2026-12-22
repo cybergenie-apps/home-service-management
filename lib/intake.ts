@@ -211,7 +211,8 @@ export async function portalView(db: AdminClient, row: AppRecord, now=new Date()
   for (const key of entity.expose ?? []) {
     let value = row.data[key];
     const field = entity.fields.find((item) => item.key === key);
-    if (field?.type === "reference" && typeof value === "string") {
+    if(key==="service"&&row.kind==="estimate"&&typeof row.data.signed_service_label==="string")value=row.data.signed_service_label;
+    else if (field?.type === "reference" && typeof value === "string") {
       const record = await recordById(db,value).catch(() => null);
       value = record?.title ?? null;
     }
@@ -231,6 +232,7 @@ export async function portalView(db: AdminClient, row: AppRecord, now=new Date()
     id:row.id,version:row.version,kind:row.kind,title:row.title,status:expired ? "expired" : row.status,amount_cents:row.amount_cents,
     paid_cents:numberValue(row.data.paid_cents),hold_until:row.hold_until,starts_at:row.starts_at,ends_at:row.ends_at,data,
     signature:stringValue(row.data.signed_name) || undefined,
+    reviewDigest:row.kind==="estimate"?createHash("sha256").update(JSON.stringify([row.version,row.title,row.amount_cents,data])).digest("hex"):undefined,
     canAccept:!expired && entity.guestAccept?.from === row.status &&
       (!row.data.valid_until || stringValue(row.data.valid_until) >= localInput(now.toISOString(),stringValue(row.data.timezone)||"America/Los_Angeles").slice(0,10)),
     canCancel:!expired && !!entity.guestCancel?.includes(row.status),
@@ -242,7 +244,7 @@ export async function portalView(db: AdminClient, row: AppRecord, now=new Date()
   };
 }
 
-export async function portalAction(token: string, command: "accept"|"cancel"|"waiver"|"message", text: string, version?:number, agreement?:boolean, request?:string) {
+export async function portalAction(token: string, command: "accept"|"cancel"|"waiver"|"message", text: string, version?:number, agreement?:boolean, request?:string, reviewDigest?:string) {
   const db = admin();
   const row = await portalRecord(db,token);
   const entity = entityFor(row.kind);
@@ -251,6 +253,8 @@ export async function portalAction(token: string, command: "accept"|"cancel"|"wa
   if(command==="accept" || command==="waiver") {
     if(version!==row.version) throw new AppError("This item changed. Review the current terms before signing.",409,"STALE");
     if(agreement!==true) throw new AppError("Confirm that you agree to the displayed terms.");
+    if(command==="accept"&&row.kind==="estimate"&&(!reviewDigest||reviewDigest!==view.reviewDigest))
+      throw new AppError("The displayed terms changed. Review the current estimate before signing.",409,"STALE");
   }
   if (command === "message" && view.canMessage && text.trim()) {
     if (row.kind === "reservation") {
@@ -269,6 +273,16 @@ export async function portalAction(token: string, command: "accept"|"cancel"|"wa
     prepared.row.data.signed_at = new Date().toISOString();
     prepared.row.data.signed_version = row.version;
     prepared.row.data.signed_agreement = true;
+    if(row.kind==="estimate") {
+      prepared.row.data.signed_review_digest=view.reviewDigest!;
+      prepared.row.data.signed_service_label=stringValue(view.data.service)||null;
+      if(row.customer_id) {
+        const contact=await recordById(db,row.customer_id);
+        prepared.row.data.signed_customer_id=contact.id;
+        prepared.row.data.signed_customer_name=contact.title;
+        prepared.row.data.signed_contact_generation=contact.access_generation??null;
+      }
+    }
     await writePrepared(db,prepared,undefined,{origin:"guest",signature:text,signed_version:row.version,portal_hash});
     return {message:labelFor(entity.guestAccept!.to) + "."};
   }

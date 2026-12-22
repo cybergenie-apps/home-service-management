@@ -16,13 +16,13 @@ export function parse<T>(schema: z.ZodType<T>, input: unknown): T {
 
 export const uuid = z.uuid();
 export const draftSchema = z.object({
-  id: uuid.optional(),requestId:uuid.optional(),occurrence:z.object({plan:uuid,due:z.string().date()}).optional(),
+  id: uuid.optional(),requestId:uuid.optional(),occurrence:z.object({plan:uuid,due:z.string().date().refine(value=>!value.startsWith("0000-")),version:z.number().int().positive()}).optional(),
   kind: z.string().min(2).max(40),
   title: z.string().trim().min(1, "Enter a record name.").max(180),
   status: z.string().min(2).max(40).optional(),
   version: z.number().int().nonnegative().optional(),
   data: z.record(z.string(), z.unknown()).optional(),
-});
+}).refine(draft=>!draft.id||(!draft.requestId&&!draft.occurrence),"Use a creation attempt only for a new record.");
 export const intakeSchema = z.object({
   requestId: uuid,
   mode: z.string().min(2).max(40),
@@ -92,7 +92,7 @@ export function toInstant(value: string, zone: string) {
 
 function validDate(value: string, label: string) {
   const parsed = Date.parse(value + "T00:00:00Z");
-  if (!datePattern.test(value) || !Number.isFinite(parsed) || new Date(parsed).toISOString().slice(0,10) !== value) {
+  if (!datePattern.test(value) || value.startsWith("0000-") || !Number.isFinite(parsed) || new Date(parsed).toISOString().slice(0,10) !== value) {
     throw new AppError(label + " must be a valid calendar date.");
   }
   return value;
@@ -195,10 +195,11 @@ export function totalAmount(data: RecordData, forced?: number) {
 }
 
 export function e164(input: string) {
-  const digits = input.replace(/\D/g,"");
-  if (digits.length === 10 && !input.trim().startsWith("+")) return "+1" + digits;
-  if ((digits.length === 11 && digits.startsWith("1")) ||
-    (input.trim().startsWith("+") && digits.length >= 8 && digits.length <= 15)) return "+" + digits;
+  const value=input.trim();
+  if(!/^\+?[0-9().\s-]+$/.test(value))return "";
+  const digits=value.replace(/\D/g,"");
+  if(digits.length===10&&!value.startsWith("+"))return "+1"+digits;
+  if(digits.length===11&&digits.startsWith("1")||value.startsWith("+")&&/^[1-9]\d{7,14}$/.test(digits))return "+"+digits;
   return "";
 }
 

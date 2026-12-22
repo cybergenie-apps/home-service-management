@@ -41,13 +41,14 @@ export function PrintRecord({id,message,issuedRows}:{id:string;message?:string;i
         alt={stringValue(record.data.document_sender)||"Business logo"} unoptimized className="document-logo"/>:null}
       <p className="eyebrow">{stringValue(record.data.document_sender)||app.title} · {entity?.document ?? entity?.label}</p>
       <div className="section-heading"><h1>{record.data.document_number ? String(record.data.document_number)+" · ":""}{record.title}</h1><Status value={record.status}/></div>
-      {customer ? <p>Prepared for {customer.title}{customer.data.company ? " · "+stringValue(customer.data.company):""}</p>:null}
+      {customer ? <p>Prepared for {stringValue(record.data.signed_customer_name)||customer.title}{!record.data.signed_customer_name&&customer.data.company ? " · "+stringValue(customer.data.company):""}</p>:null}
       {record.starts_at ? <p>{displayDate(record.starts_at,zone)}{record.ends_at ? " – "+displayDate(record.ends_at,zone):""} · {zone}</p>:null}
       <dl className="read-grid">
         {entity?.fields.filter((field)=>field.type!=="lines" && !["starts_at","ends_at"].includes(field.key) &&
           record.data[field.key]!=null && record.data[field.key]!=="" && record.data[field.key]!==false).map((field)=>{
           const raw=record.data[field.key];
-          const value=field.type==="reference" ? rows.find((row)=>row.id===raw)?.title :
+          const value=record.kind==="estimate"&&field.key==="service"&&record.data.signed_service_label?record.data.signed_service_label:
+            field.type==="reference" ? rows.find((row)=>row.id===raw)?.title :
             field.type==="references" && Array.isArray(raw) ? raw.map((id)=>rows.find((row)=>row.id===id)?.title).filter(Boolean) : raw;
           if(Array.isArray(value)&&!value.length)return null;
           return <div key={field.key} className={field.type==="textarea"?"wide":""}>

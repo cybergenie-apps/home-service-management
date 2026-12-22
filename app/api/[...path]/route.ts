@@ -2,7 +2,7 @@ import { changeWorkHours,exportWorkHours,workHours } from "@/lib/work-hours";
 import { jobHistory,jobHistoryRecord } from "@/lib/job-history";
 import { restoreConfiguration } from "@/lib/restore-configuration";
 import { changeHomeCredit,listHomeCredits } from "@/lib/home-credit";
-import { readDocumentSnapshot } from "@/lib/document-snapshot";
+import { readDocumentSnapshot, revokeMessageLinks } from "@/lib/document-snapshot";
 import { businessReport } from "@/lib/business-report";
 import { timingSafeEqual } from "node:crypto";
 import { z } from "zod";
@@ -17,7 +17,7 @@ import { paymentPurposes, type Profile } from "@/lib/model";
 import { exportRecords, fileDownload, importRecords, inviteTeam, processScheduledRecords, publishUpdates,
   recordDetails, shareRecord, teamDirectory, uploadFile } from "@/lib/operations";
 import { beginCheckout, completeDemoPayment, handleStripeWebhook, manageSubscription, reconcileCheckout, refundPayment } from "@/lib/payments";
-import { assertOperator, defaultZone, listWorkspace, recordById, saveRecord, visibleRecord } from "@/lib/records";
+import { assertOperator, defaultZone, listWorkspace, readRecordAttempt, recordById, saveRecord, visibleRecord } from "@/lib/records";
 import { AppError, draftSchema, intakeSchema, parse, uuid } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
@@ -57,6 +57,7 @@ async function handleGet(request:Request, path:string[]) {
       const db = admin();
       return appResponse(await portalView(db,await portalRecord(db,readToken(url))));
     }
+    case "record/attempt": return appResponse(await readRecordAttempt(await actor(),parse(uuid,url.searchParams.get("request"))));
     case "record":
       return appResponse(await recordDetails(await actor(),parse(uuid,url.searchParams.get("id"))));
     case "export": {
@@ -151,11 +152,11 @@ async function handlePost(request:Request, path:string[]) {
   }
   if (action === "portal") {
     const body = parse(z.object({token,command:z.enum(["accept","cancel","waiver","message"]),
-      text:z.string().trim().max(1500).default(""),version:z.number().int().positive().optional(),agreement:z.boolean().optional(),request:uuid.optional()}),input);
+      text:z.string().trim().max(1500).default(""),version:z.number().int().positive().optional(),agreement:z.boolean().optional(),request:uuid.optional(),reviewDigest:z.string().length(64).optional()}),input);
     if (["accept","waiver"].includes(body.command) && (body.text.length < 2 || body.text.length > 120)) {
       throw new AppError("Enter your full name to sign.");
     }
-    return appResponse(await portalAction(body.token,body.command,body.text,body.version,body.agreement,body.request));
+    return appResponse(await portalAction(body.token,body.command,body.text,body.version,body.agreement,body.request,body.reviewDigest));
   }
   if (action === "payments/start") {
     const body = parse(checkoutSchema,input);
@@ -219,8 +220,12 @@ async function handlePost(request:Request, path:string[]) {
       })));
     }
     case "sms/review": {
-      const body=parse(z.object({sid:z.string().max(40),record:uuid}),input);
+      const body=parse(z.object({sid:z.string().max(40),record:uuid.optional()}),input);
       return appResponse(await resolveSmsReply(profile,body.sid,body.record));
+    }
+    case "documents/revoke": {
+      const body=parse(z.object({id:uuid,message:uuid}),input);
+      return appResponse(await revokeMessageLinks(profile,body.id,body.message));
     }
     case "invoice/credit": return appResponse(await changeHomeCredit(profile,input));
     case "payments/offline": return appResponse(await offlinePayment(input,profile),201);

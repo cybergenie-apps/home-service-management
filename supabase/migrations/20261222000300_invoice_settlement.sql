@@ -14,10 +14,16 @@ language sql stable set search_path=public,pg_catalog as $$
     from public.app_payments where record_id=p_invoice and status in ('paid','refunded')
 $$;
 
+create function public.app_safe_date(value text) returns date language sql stable set search_path=public,pg_catalog as $$
+  select case when value~'^[0-9]{4}-[0-9]{2}-[0-9]{2}$' and pg_input_is_valid(value,'date') then value::date end
+$$;
+create function public.app_effective_zone(p_data jsonb) returns text language sql stable set search_path=public,pg_catalog as $$
+  select coalesce((select name from pg_timezone_names where name=p_data->>'timezone' limit 1),'America/Los_Angeles')
+$$;
 create function public.app_invoice_age(p_data jsonb) returns text
 language sql stable set search_path=public,pg_catalog as $$
-  select case when (p_data->>'due_on')::date < (now() at time zone
-    coalesce(nullif(p_data->>'timezone',''),'America/Los_Angeles'))::date then 'overdue' else 'open' end
+  select case when public.app_safe_date(p_data->>'due_on')<(now() at time zone public.app_effective_zone(p_data))::date
+    then 'overdue' else 'open' end
 $$;
 
 create function public.app_enforce_invoice_settlement() returns trigger
@@ -284,7 +290,7 @@ begin
   elsif (select reversed_at from public.app_home_credit_allocations where id=entry.id) is not null then
     return item;
   end if;
-  if item.status not in ('open','overdue','paid') or p_action='apply' and credit.reversed_at is not null or exists(
+  if p_action='apply' and (item.status not in ('open','overdue','paid') or credit.reversed_at is not null) or exists(
     select 1 from public.app_payments where record_id=item.id and status in ('open','issue')
   ) then raise exception 'PAYMENT: Resolve the invoice or active checkout before adjusting credit.';
   end if;

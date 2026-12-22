@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { admin,must } from "./database";
-import { assertOperator,assertReader,entityFor,recordById } from "./records";
+import { assertManager,assertOperator,assertReader,entityFor,recordById } from "./records";
 import { canView, valueArray, type AppRecord, type Profile } from "./model";
 import { recipientCurrent } from "./intake";
 import { AppError } from "./validation";
@@ -51,8 +51,10 @@ export async function readDocumentSnapshot(profile:Profile,id:string,message:str
   const db=admin();
   const record=await recordById(db,id);
   assertReader(profile,record);
-  const row=must(await db.from("app_messages").select("document_snapshot").eq("id",message).eq("record_id",id).maybeSingle());
-  if(!row?.document_snapshot) throw new AppError("This sent document is unavailable.",404);
+  const row=must(await db.from("app_messages").select("document_snapshot,record_generation,recipient_customer_id").eq("id",message).eq("record_id",id).maybeSingle());
+  if(!row?.document_snapshot||profile.role==="staff"&&profile.location_id&&
+    (row.record_generation!==record.access_generation||row.recipient_customer_id!==record.customer_id))
+      throw new AppError("This sent document is unavailable.",404);
   const records=visibleDocumentSnapshot(id,row.document_snapshot as AppRecord[],profile);
   if(!records) throw new AppError("This sent document is unavailable.",404);
   return {records};
@@ -71,10 +73,23 @@ export async function readIssuedDocument(token:string) {
   const row=stored?.find(item=>item.id===saved?.record_id);
   if(!row || !["estimate","invoice"].includes(row.kind))return null;
   const fields=new Set([...(entityFor(row.kind).expose??[]),"document_number","document_logo","document_sender","document_terms","document_footer",
-    "signed_name","signed_at","timezone"]);
+    "signed_name","signed_at","signed_service_label","signed_customer_name","timezone"]);
   const data=Object.fromEntries(Object.entries(row.data).filter(([name])=>fields.has(name)));
   const customer=stored?.find(item=>item.id===row.customer_id&&item.kind==="customer");
   const rows:AppRecord[]=[{...row,data,assignee_id:null,parent_id:null,location_id:null}];
   if(customer)rows.push({...documentLabel(customer),location_id:null});
+  if(row.kind==="estimate") {
+    const service=stored?.find(item=>item.id===row.data.service&&item.kind==="service");
+    if(service)rows.push({...documentLabel(service),location_id:null});
+  }
   return {id:row.id,rows};
+}
+
+
+export async function revokeMessageLinks(profile:Profile,id:string,message:string) {
+  assertManager(profile);
+  const db=admin();
+  assertReader(profile,await recordById(db,id));
+  must(await db.rpc("app_revoke_message_links",{p_actor:profile.id,p_record:id,p_message:message}));
+  return {status:"revoked"};
 }

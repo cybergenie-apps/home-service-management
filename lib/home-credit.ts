@@ -19,9 +19,11 @@ export async function listHomeCredits(profile:Profile,id:string) {
     .eq("customer_id",invoice.customer_id).is("reversed_at",null).limit(200))??[];
   const uses=credits.length?must(await db.from("app_home_credit_allocations")
     .select("id,credit_id,invoice_id,amount,reversed_at").in("credit_id",credits.map(row=>row.id)).limit(1000))??[]:[];
+  const applied=must(await db.from("app_home_credit_allocations").select("id,credit_id,invoice_id,amount")
+    .eq("invoice_id",invoice.id).is("reversed_at",null))??[];
   return {credits:credits.map(row=>({...row,available:row.amount-uses.filter(use=>use.credit_id===row.id && !use.reversed_at)
     .reduce((total,use)=>total+use.amount,0)})).filter(row=>row.available>0),
-    applied:uses.filter(use=>use.invoice_id===invoice.id&&!use.reversed_at)};
+    applied};
 }
 
 export async function changeHomeCredit(profile:Profile,input:unknown) {

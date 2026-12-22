@@ -255,6 +255,9 @@ try {
     const observed={...refundEvent,p_event_id:"evt_next_"+charge.id,p_amount:750};
     assert.equal(must(await db.rpc("app_observe_stripe_refund",observed)),"refunded");
     assert.equal(must(await db.rpc("app_observe_stripe_refund",observed)),"duplicate");
+    assert.equal(first(must(await db.rpc("app_begin_refund",operation))).status,"pending");
+    assert.equal(must(await db.rpc("app_confirm_refund",{p_request:operation.p_request,p_refund:"re_fixture_"+operation.p_request,
+      p_intent:intent,p_amount:250,p_observed:750})),"refunded");
     assert.equal(first(must(await db.rpc("app_begin_refund",operation))).status,"settled");
     assert.equal((await read()).data.paid_cents,1250);
     const next=first(must(await db.rpc("app_begin_payment",{...begin,p_version:(await read()).version,p_amount:750}))) as Charge;
@@ -321,7 +324,7 @@ try {
     customer_id:fixture.ids.member,location_id:fixture.ids.site,data:{next_due:"2099-01-01",interval_days:30,timezone:"UTC"}})
     .select("*").single())) as AppRecord;
   const occurrence=(id:string)=>({p_actor:ownerId,p_row:{id,kind:"job",title:"Synthetic next visit",status:"new",
-    customer_id:plan.customer_id,location_id:plan.location_id,data:{plan:plan.id}},p_event:{plan_id:plan.id,plan_due:"2099-01-01"}});
+    customer_id:plan.customer_id,location_id:plan.location_id,data:{plan:plan.id}},p_event:{plan_id:plan.id,plan_due:"2099-01-01",plan_version:plan.version}});
   let job:AppRecord|undefined;
   try {
     const pair=await Promise.all([db.rpc("app_save_record",occurrence(randomUUID())),db.rpc("app_save_record",occurrence(randomUUID()))]);
@@ -369,4 +372,67 @@ try {
     must(await db.from("app_records").delete().in("id",ids));
   }
   console.log("✓ Due reminders, overdue classification, and abandoned final lease");
+}
+
+{
+  const record=first(must(await db.from("app_records").insert({kind:"invoice",title:"Synthetic archived settlement",status:"open",
+    amount_cents:1500,customer_id:fixture.ids.member}).select("*").single())) as AppRecord;
+  const payment=first(must(await db.rpc("app_begin_payment",{p_record:record.id,p_version:record.version,p_purpose:"invoice",p_amount:1500,
+    p_period:null,p_target:"paid"}))) as Charge;
+  const intent="pi_archive_"+payment.id;
+  const read=async()=>first(must(await db.from("app_records").select("*").eq("id",record.id).single())) as AppRecord;
+  try {
+    assert.equal(must(await db.rpc("app_apply_payment",{p_event_id:"evt_archive_"+payment.id,p_payment:payment.id,p_category:"paid",
+      p_amount:1500,p_currency:"usd",p_checkout:"cs_archive_"+payment.id,p_intent:intent,p_subscription:null})),"paid");
+    const paid=await read();
+    const archived=first(must(await db.rpc("app_save_record",{p_actor:ownerId,p_row:{...paid,status:"archived"}}))) as AppRecord;
+    assert.equal(archived.status,"archived");
+    assert.equal(must(await db.rpc("app_observe_stripe_refund",{p_event_id:"evt_archive_refund_"+payment.id,p_intent:intent,p_amount:500,p_currency:"usd"})),"refunded");
+    const reopened=await read();
+    assert.equal(reopened.status,"open");
+    assert.equal(reopened.data.paid_cents,1000);
+  } finally {
+    must(await db.from("app_payments").delete().eq("id",payment.id));
+    must(await db.from("app_records").delete().eq("id",record.id));
+  }
+}
+{
+  const settings=first(must(await db.from("app_records").insert({kind:"document_settings",title:"Synthetic default",status:"active",
+    data:{payment_terms:"First terms"}}).select("*").single())) as AppRecord;
+  const estimate=first(must(await db.from("app_records").insert({kind:"estimate",title:"Synthetic estimate terms",status:"sent",
+    customer_id:fixture.ids.member,amount_cents:1000}).select("*").single())) as AppRecord;
+  try {
+    assert.equal(estimate.data.document_terms,"First terms");
+    must(await db.from("app_records").update({data:{payment_terms:"Different terms"}}).eq("id",settings.id));
+    const accepted=first(must(await db.rpc("app_save_record",{p_actor:ownerId,p_row:{...estimate,status:"accepted"}}))) as AppRecord;
+    assert.equal(accepted.data.document_terms,"First terms");
+    assert.match((await db.rpc("app_save_record",{p_actor:ownerId,p_row:{...accepted,title:"Changed accepted terms"}})).error?.message??"",/SIGNATURE:/);
+  } finally {
+    must(await db.from("app_records").delete().in("id",[estimate.id,settings.id]));
+  }
+}
+
+{
+  const owner=fixture.owner;
+  const contact=first(must(await db.from("app_records").insert({kind:"customer",title:"Synthetic delivery contact",
+    status:"active",data:{email:"original-review@example.test"}}).select("*").single())) as AppRecord;
+  const record=first(must(await db.from("app_records").insert({kind:"request",title:"Synthetic delivery boundary",status:"new",
+    customer_id:contact.id}).select("*").single())) as AppRecord;
+  const hash=randomUUID(),dedup="synthetic-review-"+randomUUID();
+  try {
+    const fields={record_id:record.id,recipient_customer_id:contact.id,record_generation:record.access_generation,
+      contact_generation:contact.access_generation,recipient:"original-review@example.test",channel:"email",subject:"Synthetic",
+      body:"Synthetic test",due_at:new Date().toISOString(),dedup_key:dedup,portal_expires_at:"2099-01-01T00:00:00Z"};
+    assert.equal(must(await db.rpc("app_enqueue_customer_message",{p_message:fields,p_portal_hash:hash})),true);
+    const queued=first(must(await db.from("app_messages").select("*").eq("dedup_key",dedup).single()));
+    must(await db.from("app_messages").update({status:"sending",attempts:1,leased_at:new Date().toISOString()}).eq("id",queued.id));
+    must(await db.from("app_records").update({data:{email:"changed-review@example.test"}}).eq("id",contact.id));
+    assert.equal(must(await db.rpc("app_reserve_message",{p_id:queued.id,p_attempt:1,p_mode:"demo"})),"suppressed");
+    must(await db.rpc("app_revoke_message_links",{p_actor:owner,p_record:record.id,p_message:queued.id}));
+    assert.deepEqual(must(await db.rpc("app_portal_record",{p_hash:hash})),[]);
+  } finally {
+    must(await db.from("app_messages").delete().eq("record_id",record.id));
+    must(await db.from("app_records").delete().eq("id",record.id));
+    must(await db.from("app_records").delete().eq("id",contact.id));
+  }
 }

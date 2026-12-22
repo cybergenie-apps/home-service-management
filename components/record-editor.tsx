@@ -93,10 +93,16 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
     event.preventDefault();
     const allowed = operator ? data : Object.fromEntries(Object.entries(data)
       .filter(([key])=>(profile.role==="technician"?["checked_steps","completion","notes"]:["starts_at","ends_at","resolution"]).includes(key)));
+    const pendingKey="home-service:create:"+profile.id+":"+entity.key;
+    if(!id){
+      creationRequest.current??=crypto.randomUUID();
+      try{sessionStorage.setItem(pendingKey,JSON.stringify({requestId:creationRequest.current}));}catch{}
+    }
     const item = await run(() => requestJson<AppRecord>("record",{id,kind:entity.key,title,status,version:record?.version,
-      requestId:id?undefined:(creationRequest.current??=crypto.randomUUID()),occurrence:id?undefined:initial?.occurrence,
+      requestId:id?undefined:creationRequest.current,occurrence:id?undefined:initial?.occurrence,
       data:{...allowed,...(operator&&additional.length?{custom_values:custom}:{})}}));
     if (!item) return;
+    if(!id)try{sessionStorage.removeItem(pendingKey);}catch{}
     setStatus(item.status);setTitle(item.title);setData(beginning(entity,item));setNotice(item.operation_reused&&initial?.occurrence?"This visit already exists. Review its schedule.":"Saved.");
     await onSave(item);
   }
@@ -123,13 +129,15 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
   }
   async function send(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
+    const formElement=event.currentTarget as HTMLFormElement;
+    const form = new FormData(formElement);
     const due = stringValue(form.get("due"));
     await run(async () => {
       const result=await requestJson<{status:string}>("message",{id,channel:form.get("channel"),subject:form.get("subject"),body:form.get("body"),
         due:due ? new Date(due).toISOString() : undefined,link:form.get("link")==="on",request:messageRequest.current??=crypto.randomUUID()});
-      messageRequest.current=null;
-      await updateDetails();setNotice(result.status==="already_queued"?"This message already exists.":"Message queued.");
+      messageRequest.current=null;formElement.reset();
+      setNotice(result.status==="already_queued"?"This message already exists.":"Message queued.");
+      try{await updateDetails();}catch{setError("The message was queued. Refresh Activity to see it.");}
     });
   }
   async function upload(files:File[]) {
@@ -207,6 +215,10 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
     </div>
     <div className="drawer-content">
       {error ? <Failure>{error}</Failure>:null}
+      {error&&!id?<button type="button" className="button subtle" onClick={()=>{
+        creationRequest.current=crypto.randomUUID();try{sessionStorage.removeItem("home-service:create:"+profile.id+":"+entity.key);}catch{}
+        setError("");setNotice("Saving now will create a separate record. Continue after reviewing the earlier attempt.");
+      }}>Start separate creation</button>:null}
       {notice ? <p className="notice" role="status">{notice}</p>:null}
       {tab==="details" ? <>
         {record&&canRestore&&manager?<section className="notice">
@@ -330,7 +342,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
             <span>{labelFor(item.purpose)} · {Money(item.amount)}{item.refunded ? " · refunded "+Money(item.refunded):""}</span>
             <Status value={item.status}/>
             {item.reconciliation_note?<small>{item.reconciliation_note}</small>:null}
-            {manager && item.status==="open" && (item.tender??"stripe")==="stripe" ?
+            {manager && ["open","issue"].includes(item.status) && (item.tender??"stripe")==="stripe" ?
               <button className="button small subtle" type="button" onClick={()=>{setRecoverCheckout(item.id);setCheckoutSession("");}}>Reconcile checkout</button>:null}
             {manager && (item.refund_request || ["paid","issue"].includes(item.status) && (item.tender??"stripe")==="stripe" &&
               item.provider_intent && item.refunded<item.amount && (!item.reconciliation_note||item.reconciliation_note==="Payment received after checkout closed.")) ?
@@ -350,7 +362,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
               <button type="button" className="button subtle" onClick={()=>setBillingAction(null)}>Back</button></div>
           </div>:null}
           {recoverCheckout?<form onSubmit={reconcilePayment} className="panel pad nested-form">
-            <p>Check the provider status. An unpaid open checkout can be expired and a completed payment will be reconciled.</p>
+            <p>Check the provider status. An unpaid checkout can be expired. A payment under review can be closed after a verified full provider refund.</p>
             <label className="field"><span>Stripe checkout session ID (if needed)</span><input value={checkoutSession} onChange={event=>setCheckoutSession(event.target.value)}/></label>
             <div className="actions"><button className="button primary" disabled={busy}>Verify and reconcile</button>
               <button type="button" className="button subtle" onClick={()=>setRecoverCheckout("")}>Back</button></div>
@@ -382,7 +394,12 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
           </form>
           {detail?.messages.length ? <ul className="payment-list">{detail.messages.map((item)=><li key={item.id}>
             <span><strong>{item.subject}</strong><small>{labelFor(item.channel)} · {item.recipient}</small>{item.last_error ? <small>{item.last_error}</small>:null}</span>
-            <Status value={item.status}/></li>)}</ul>:null}
+            <Status value={item.status}/>
+            {manager&&[item.portal_expires_at,item.document_expires_at].some(expiry=>expiry&&Date.parse(expiry)>Date.now())?
+              <button className="button subtle small" type="button" onClick={()=>void run(async()=>{
+                if(!window.confirm("Expire the customer links in this message? You can issue new links after verifying the recipient."))return;
+                await requestJson("documents/revoke",{id,message:item.id});await updateDetails();setNotice("Customer links expired.");
+              })}>Revoke links</button>:null}</li>)}</ul>:null}
         </section>
       </>:null}
     </div>

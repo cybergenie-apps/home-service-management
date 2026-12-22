@@ -27,7 +27,7 @@ export function TodayBoard({records,profile,zone,onOpen}:{records:AppRecord[];pr
     return ()=>{active=false;};
   },[day,financial]);
   const jobs=dispatchJobs(records,day,zone);
-  const invoices=records.filter(row=>row.kind==="invoice"&&["open","overdue"].includes(row.status)&&row.amount_cents>numberValue(row.data.paid_cents));
+  const invoices=records.filter(row=>row.kind==="invoice"&&["open","overdue"].includes(row.status)&&row.data.payment_status!=="needs_review"&&row.amount_cents>numberValue(row.data.paid_cents));
   const staff=records.filter(row=>row.kind==="technician"&&row.status==="active");
   const shown=order.filter(key=>financial||!["invoices","cash"].includes(key));
   const titles:Record<Widget,string>={visits:"Visits today",load:"Technician load",invoices:"Open invoices",cash:"Net receipts today"};
@@ -42,6 +42,8 @@ export function TodayBoard({records,profile,zone,onOpen}:{records:AppRecord[];pr
   }
   return <>
     <div className="view-heading"><div><h1>Today</h1><p>{day} · {zone.replaceAll("_"," ")}</p></div></div>
+    {financial&&records.some(row=>row.kind==="invoice"&&row.data.payment_status==="needs_review")?
+      <p className="notice">Some invoice payments require reconciliation. Review payment history before collecting these balances.</p>:null}
     <div className="today-grid">{shown.map((key,index)=><section key={key} className="panel feed-panel">
       <div className="panel-heading"><h2>{titles[key]}</h2><div className="actions">
         <button type="button" className="button subtle small" aria-label={"Move "+titles[key]+" earlier"} disabled={index===0}

@@ -2,11 +2,11 @@ import { createHash } from "node:crypto";
 import { collectDocument } from "./document-snapshot";
 import { z } from "zod";
 import { admin, appOrigin, integrationsMode, must } from "./database";
-import { newToken, recipientCurrent, tokenHash } from "./intake";
+import { newToken, tokenHash } from "./intake";
 import type { AppRecord, MessageRow, Profile, RecordData } from "./model";
-import { labelFor, numberValue, stringValue } from "./model";
+import { labelFor, stringValue } from "./model";
 import { assertManager, assertOperator, assertReader, assertReferenceAccess, definition, recordById } from "./records";
-import { isTwilioMessageSid, prepareTwilioSms, readTwilioWebhook, smsBodyLimit, submitTwilioSms, twilioInboundMessageTime, twilioXml, unconfirmedSmsNote } from "./twilio";
+import { isTwilioMessageSid, prepareTwilioSms, readTwilioWebhook, smsBodyLimit, submitTwilioSms, twilioInboundMessageTime, twilioXml } from "./twilio";
 import { AppError, e164, parse, uuid, validSmsConsent } from "./validation";
 
 export async function queueMessage(
@@ -27,7 +27,8 @@ export async function queueMessage(
   const recipient = input.channel === "email" ? email : phone;
   if (!recipient) throw new AppError("This contact has no " + (input.channel === "email" ? "email." : "mobile number."));
   if (input.channel === "sms") {
-    if (!validSmsConsent(contact.data)) throw new AppError("Record the customer’s SMS opt-in first.",409,"CONSENT");
+    if (!validSmsConsent(contact.data)||must(await db.rpc("app_sms_consent_current",{p_record:row.id,p_customer:contact.id}))!==true)
+      throw new AppError("Record SMS permission for this customer and work first.",409,"CONSENT");
     const blocked = must(await db.from("app_sms_opt_out").select("phone").eq("phone",phone).eq("active",true).maybeSingle());
     if (blocked) throw new AppError("This number opted out of SMS.",409,"CONSENT");
   }
@@ -109,55 +110,28 @@ type Delivery = {
 };
 
 async function deliver(job: MessageRow): Promise<Delivery | null> {
-  const db = admin();
-  if(!await recipientCurrent(db,job)) return {status:"suppressed",id:null,error:"Recipient authorization or link validity changed."};
-  if(job.workflow_guard) {
-    const item=await recordById(db,job.record_id);
-    const invoiceEligible=item.kind==="invoice"&&["open","overdue"].includes(item.status)&&
-      item.amount_cents>numberValue(item.data.paid_cents)&&item.data.payment_status!=="needs_review";
-    if(Object.entries(job.workflow_guard).some(([key,value])=>
-      (key==="collect_invoice"?invoiceEligible:key==="status"?item.status:key==="starts_at"?item.starts_at:key==="ends_at"?item.ends_at:item.data[key]??null)!==value))
-      return {status:"suppressed",id:null,error:"The record changed before delivery."};
-  }
-  const contact=await recordById(db,job.recipient_customer_id!);
-  const current=job.channel==="sms"?e164(stringValue(contact.data.phone)):stringValue(contact.data.email);
-  if(current!==job.recipient) return {status:"suppressed",id:null,error:"The contact destination changed."};
-  if (job.channel === "sms") {
-    const blocked = must(await db.from("app_sms_opt_out").select("phone").eq("phone",job.recipient).eq("active",true).maybeSingle());
-    if (blocked || !validSmsConsent(contact.data)) {
-      return {status:"suppressed",id:null};
-    }
-  }
-  const mode = integrationsMode();
-  if (mode === "demo") return {status:"simulated",id:"local-"+job.id};
-  if (mode !== "live") return {status:"suppressed",id:null};
-  if (job.channel === "email") {
-    const key = process.env.RESEND_API_KEY;
-    const from = process.env.RESEND_FROM;
-    if (!key || !from) throw new AppError("Configure Resend before sending email.",503,"CONFIG");
-    if(job.submitted_at&&Date.now()-Date.parse(job.submitted_at)>=23*60*60*1000)
-      return {status:"unconfirmed",id:null,error:"Review the previous delivery before resending."};
-    const reserved=must(await db.from("app_messages").update({submitted_at:job.submitted_at??new Date().toISOString()})
-      .eq("id",job.id).eq("status","sending").eq("attempts",job.attempts).select("id").maybeSingle());
-    if(!reserved)return null;
-    const response = await fetch("https://api.resend.com/emails",{
+  const db=admin();
+  const mode=integrationsMode();
+  const key=process.env.RESEND_API_KEY,from=process.env.RESEND_FROM;
+  if(mode==="live"&&job.channel==="email"&&(!key||!from))throw new AppError("Configure Resend before sending email.",503,"CONFIG");
+  const sms=mode==="live"&&job.channel==="sms"?prepareTwilioSms(job):null;
+  const reserved=must(await db.rpc("app_reserve_message",{p_id:job.id,p_attempt:job.attempts,p_mode:mode}));
+  if(reserved==="lost")return null;
+  if(reserved==="suppressed")return {status:"suppressed",id:null,error:"Recipient, permission, link or record changed."};
+  if(reserved==="held")return {status:"unconfirmed",id:null,error:"Review the previous delivery before resending."};
+  if(mode==="demo")return {status:"simulated",id:"local-"+job.id};
+  if(mode!=="live")return {status:"suppressed",id:null};
+  if(job.channel==="email") {
+    const response=await fetch("https://api.resend.com/emails",{
       method:"POST",headers:{"Authorization":"Bearer "+key,"Content-Type":"application/json","Idempotency-Key":job.id},
-      body:JSON.stringify({from,to:[job.recipient],subject:job.subject,text:job.body,
-        ...(job.document_cc?{cc:[job.document_cc]}:{})}),
+      body:JSON.stringify({from,to:[job.recipient],subject:job.subject,text:job.body,...(job.document_cc?{cc:[job.document_cc]}:{})}),
       signal:AbortSignal.timeout(12000),
     });
-    if (!response.ok) throw new AppError("Resend returned status " + response.status + ".",502,"PROVIDER");
-    const result = await response.json() as {id?:string};
-    return {status:"sent",id:result.id ?? null};
+    if(!response.ok)throw new AppError("Resend returned status "+response.status+".",502,"PROVIDER");
+    const result=await response.json() as {id?:string};
+    return {status:"sent",id:result.id??null};
   }
-  const message = prepareTwilioSms(job);
-  // Reserve the provider submission before sending. A network failure can leave
-  // acceptance unknown, and a second submission could send a duplicate text.
-  const reserved = must(await db.from("app_messages").update({
-    status: "unconfirmed", leased_at: null, last_error: unconfirmedSmsNote,submitted_at:new Date().toISOString(),
-  }).eq("id", job.id).eq("status", "sending").eq("attempts", job.attempts).select("id").maybeSingle());
-  if (!reserved) return null;
-  return { ...await submitTwilioSms(message), expectedStatus: "unconfirmed" };
+  return {...await submitTwilioSms(sms!),expectedStatus:"unconfirmed"};
 }
 
 export async function processMessages() {
@@ -250,12 +224,13 @@ export async function handleTwilioStatus(request: Request) {
 export async function listSmsReview(profile:Profile) {
   assertManager(profile);
   return must(await admin().from("app_sms_inbox").select("provider_sid,phone,subject,body,received_at")
-    .is("record_id",null).order("received_at",{ascending:false}).limit(30))??[];
+    .is("record_id",null).is("reviewed_at",null).order("received_at",{ascending:true}).limit(30))??[];
 }
 
-export async function resolveSmsReply(profile:Profile,sid:string,record:string) {
+export async function resolveSmsReply(profile:Profile,sid:string,record?:string) {
   assertManager(profile);
   if(!isTwilioMessageSid(sid)) throw new AppError("Choose a valid reply.");
-  must(await admin().rpc("app_attach_sms_reply",{p_sid:sid,p_record:record,p_actor:profile.id}));
+  if(record)must(await admin().rpc("app_attach_sms_reply",{p_sid:sid,p_record:record,p_actor:profile.id}));
+  else must(await admin().rpc("app_dismiss_sms_reply",{p_sid:sid,p_actor:profile.id}));
   return {status:"resolved"};
 }
