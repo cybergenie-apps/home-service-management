@@ -5,6 +5,8 @@ import type { CSSProperties } from "react";
 import { definition } from "@/lib/definition";
 import "./globals.css";
 
+export const dynamic="force-dynamic";
+
 export const metadata:Metadata = {
   title:definition.title + " | Cyber Genie",
   description:definition.summary,

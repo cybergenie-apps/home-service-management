@@ -786,3 +786,19 @@ test("the demo public surface stays out of search and request modes follow the U
   await page.reload();
   await expect(page.getByRole("heading",{name:"Request a quote",exact:true})).toBeVisible();
 });
+
+test("customer pages enforce framing and script policies while the form loads",async({page,baseURL})=>{
+  const response=await page.goto("/request?mode=request");
+  expect(response?.headers()["x-frame-options"]).toBe("DENY");
+  const policy=response?.headers()["content-security-policy"]??"";
+  expect(policy).toContain("frame-ancestors 'none'");
+  expect(policy).toMatch(/script-src [^;]*'nonce-[^']+'/);
+  expect(policy.split(";").find(directive=>directive.trim().startsWith("script-src"))).not.toContain("'unsafe-inline'");
+  await expect(page.getByRole("heading",{name:"Request a quote",exact:true})).toBeVisible();
+  await page.getByLabel("Name",{exact:true}).fill("Synthetic CSP visitor");
+  expect(await page.getByLabel("Name",{exact:true}).inputValue()).toBe("Synthetic CSP visitor");
+  await page.goto("about:blank");
+  await page.setContent('<iframe src="'+baseURL+'/request?mode=request"></iframe>');
+  const frame=page.frames().at(-1);
+  await expect.poll(async()=>frame?.url(),{timeout:5000}).toMatch(/chrome-error|about:blank/);
+});

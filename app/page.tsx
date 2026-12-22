@@ -26,14 +26,15 @@ export async function generateMetadata():Promise<Metadata> {
 }
 
 export default async function Home() {
-  const site=publicSiteConfig((await headers()).get("host"));
+  const requestHeaders=await headers();
+  const site=publicSiteConfig(requestHeaders.get("host"));
   let services:PublicOffer[]|null=null;
   try { services=(await publicCatalog()).catalog.service??[]; } catch {}
   const identity=site.canonical&&site.name?JSON.stringify({"@context":"https://schema.org","@type":"WebSite",
     name:site.name,url:site.canonical}).replace(/</g,"\\u003c"):null;
   return <>
     <PublicHeader/>
-    {identity?<script type="application/ld+json" dangerouslySetInnerHTML={{__html:identity}}/>:null}
+    {identity?<script type="application/ld+json" nonce={requestHeaders.get("x-nonce")??undefined} dangerouslySetInnerHTML={{__html:identity}}/>:null}
     <main className="public-frame landing">
       <div className="landing-copy">
         <h1>{definition.headline}</h1>
