@@ -206,3 +206,27 @@ try {
     must(await db.from("app_records").delete().eq("id",customer.id));
   }
 }
+
+{
+  const id=randomUUID();
+  const invoiceRow={id,kind:"invoice",title:"Synthetic settlement guard",status:"paid",amount_cents:1000,version:0};
+  assert.match((await db.rpc("app_save_record",{p_actor:ownerId,p_row:invoiceRow})).error?.message??"",/PAYMENT:/);
+  const opened=first(must(await db.rpc("app_save_record",{p_actor:ownerId,p_row:{...invoiceRow,status:"open"}}))) as AppRecord;
+  const start=await db.rpc("app_begin_payment",{p_record:id,p_version:opened.version,p_purpose:"invoice",p_amount:1000,p_period:null,p_target:"paid"});
+  assert.equal(start.error,null);
+  const payment=first(start.data) as Charge;
+  try {
+    const change=await db.rpc("app_save_record",{p_actor:ownerId,p_row:{...opened,customer_id:fixture.ids.member,amount_cents:1500}});
+    assert.match(change.error?.message??"",/PAYMENT:/);
+    const settled=await db.rpc("app_apply_payment",{p_event_id:"evt_settle_"+payment.id,p_payment:payment.id,p_category:"paid",
+      p_amount:1000,p_currency:"usd",p_checkout:"cs_fixture_"+payment.id,p_intent:"pi_fixture_"+payment.id,p_subscription:null});
+    assert.equal(must(settled),"paid");
+    const posted=first(must(await db.from("app_records").select("*").eq("id",id).single())) as AppRecord;
+    assert.equal(posted.status,"paid");
+    assert.equal(posted.data.paid_cents,1000);
+    must(await db.from("app_provider_events").delete().eq("id","evt_settle_"+payment.id));
+  } finally {
+    must(await db.from("app_payments").delete().eq("id",payment.id));
+    must(await db.from("app_records").delete().eq("id",id));
+  }
+}

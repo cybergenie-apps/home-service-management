@@ -168,9 +168,11 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
   const subscribed = detail?.payments.some((item)=>item.period && item.provider_subscription && item.status==="paid");
   const canRestore=record?.status==="archived"&&recoverableConfiguration.has(entity.key);
   const manager=profile.role==="owner"||profile.role==="manager";
-  const choices = canRestore ? ["archived"] : record && profile.role !== "vendor" ? allowedStates(entity,record.status)
+  const availableChoices = canRestore ? ["archived"] : record && profile.role !== "vendor" ? allowedStates(entity,record.status)
     : record && profile.role === "vendor" ? allowedStates(entity,record.status).filter((item)=>[record.status,"scheduled","in_progress","completed"].includes(item))
     : entity.states;
+  const choices=availableChoices.filter(value=>value!=="paid"||entity.key!=="invoice"||record?.status==="paid"||
+    record!==undefined&&record!==null&&record.amount_cents===0);
   const related = id ? records.filter((row)=>row.parent_id===id || row.data.asset===id || row.data.plan===id ||
     row.data.preventive===id || row.data.site===id || row.data.equipment===id || row.data.project===id ||
     record?.kind==="customer"&&row.customer_id===id).slice(0,25) : [];
