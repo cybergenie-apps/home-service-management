@@ -242,8 +242,11 @@ export async function processScheduledRecords() {
 
 export async function publishUpdates(row:AppRecord,previous:AppRecord|undefined) {
   const eventKinds = definition.slug === "tenant-maintenance" ? ["ticket"] : ["event","job","reservation","enrollment"];
-  if (previous?.status !== row.status && row.customer_id && eventKinds.includes(row.kind)) {
-    try { await queueUpdate(row,"status"); }
+  const scheduleChanged=!!previous&&row.kind==="job"&&row.status==="scheduled"&&
+    (previous.starts_at!==row.starts_at||previous.ends_at!==row.ends_at||
+    previous.data.arrival_from!==row.data.arrival_from||previous.data.arrival_to!==row.data.arrival_to);
+  if ((previous?.status !== row.status||scheduleChanged) && row.customer_id && eventKinds.includes(row.kind)) {
+    try { await queueUpdate(row,scheduleChanged?"schedule":"status"); }
     catch (error) {
       console.warn("Could not queue status notification", {name:error instanceof Error ? error.name : "unknown"});
     }

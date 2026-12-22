@@ -439,7 +439,12 @@ testWithGuest("field staff see only assigned work and redacted site history, and
   await signIn(page);
   const records=(await (await page.request.get("/api/workspace")).json()).records as AppRecord[];
   const job=records.find(row=>row.id===fixture.ids.primary)!;
-  const assigned=await page.request.post("/api/record",{data:{id:job.id,kind:job.kind,title:job.title,version:job.version,data:{assignee:actor}}});
+  const slotResponse=await page.request.post("/api/record",{data:{kind:"technician",title:"Taylor Mobile slot",status:"active",
+    data:{assignee:actor,location:fixture.ids.site,capacity:1}}});
+  expect(slotResponse.ok(),await slotResponse.text()).toBeTruthy();
+  const slot=await slotResponse.json() as AppRecord;
+  const assigned=await page.request.post("/api/record",{data:{id:job.id,kind:job.kind,title:job.title,version:job.version,
+    data:{assignee:actor,technicians:[slot.id]}}});
   expect(assigned.ok(),await assigned.text()).toBeTruthy();
   const details=await assigned.json() as AppRecord;
   const getHistory=()=>page.request.get("/api/jobs/history?id="+job.id).then(response=>response.json());

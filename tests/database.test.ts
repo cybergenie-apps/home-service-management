@@ -288,3 +288,30 @@ try {
   } finally {must(await db.from("app_intake").delete().in("id",global.map(row=>row.id)));}
   console.log("✓ Per-contact and installation-wide intake budgets");
 }
+
+{
+  const slot=first(must(await db.from("app_records").insert({kind:"technician",title:"Synthetic linked slot",status:"active",
+    location_id:fixture.ids.site,assignee_id:ownerId,data:{capacity:1}}).select("*").single())) as AppRecord;
+  const free=first(must(await db.from("app_records").insert({kind:"technician",title:"Synthetic unlinked slot",status:"active",
+    location_id:fixture.ids.site,data:{capacity:1}}).select("*").single())) as AppRecord;
+  const id=randomUUID(),clock=randomUUID();
+  const draft={id,kind:"job",title:"Synthetic dispatch",status:"scheduled",version:0,location_id:fixture.ids.site,
+    assignee_id:ownerId,starts_at:fixture.unusedAt,ends_at:fixture.unusedEnd,data:{technicians:[slot.id]}};
+  try {
+    assert.match((await db.rpc("app_save_record",{p_actor:ownerId,p_row:{...draft,data:{}}})).error?.message??"",/SCHEDULE:/);
+    const job=first(must(await db.rpc("app_save_record",{p_actor:ownerId,p_row:draft,p_resources:[slot.id]}))) as AppRecord;
+    assert.match((await db.rpc("app_save_record",{p_actor:ownerId,p_row:{...slot,status:"inactive"}})).error?.message??"",/SCHEDULE:/);
+    const clockBody={p_job:id,p_actor:ownerId,p_request:clock,p_person:ownerId,p_start:null,p_end:null,p_note:null};
+    must(await db.rpc("app_log_job_time",{...clockBody,p_action:"start"}));
+    const move={...job,assignee_id:null,data:{...job.data,technicians:[free.id],assignee:null}};
+    assert.match((await db.rpc("app_save_record",{p_actor:ownerId,p_row:move,p_resources:[free.id]})).error?.message??"",/SCHEDULE:/);
+    must(await db.rpc("app_log_job_time",{...clockBody,p_action:"stop"}));
+    const reassigned=first(must(await db.rpc("app_save_record",{p_actor:ownerId,p_row:move,p_resources:[free.id]}))) as AppRecord;
+    assert.equal(reassigned.assignee_id,null);
+    assert.deepEqual(must(await db.from("app_allocations").select("resource_id").eq("record_id",id)),[{resource_id:free.id}]);
+  } finally {
+    must(await db.from("app_job_time").delete().eq("job_id",id));
+    must(await db.from("app_records").delete().eq("id",id));
+    must(await db.from("app_records").delete().in("id",[slot.id,free.id]));
+  }
+}

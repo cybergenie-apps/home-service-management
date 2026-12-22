@@ -117,7 +117,7 @@ Open **Work hours** to review completed timers and manual entries by date, worke
 
 ## Dispatch, field work and billing
 
-Open **Dispatch board** for a daily schedule grouped by technician. Move a visit to another technician and confirm the times in the editor. The reservation window protects the technician’s schedule. The separate arrival window appears in customer details and scheduled-visit email.
+Open **Dispatch board** for a daily schedule grouped by technician. Move a visit to another technician and confirm the times in the editor. A scheduled or in-progress visit reserves at least one active technician slot. Choose a linked account for the assigned field worker. Unlinked slots remain visible on dispatch, and moving an assigned visit to an unlinked slot clears the old account when it is no longer part of the visit. Stop a running timer before moving or closing the job. The separate arrival window appears in customer details and scheduled-visit email.
 
 Technicians can use the assigned-job view to record time, issue materials from inventory and return unused units. Customer sites, installed equipment and projects appear as linked records. Use job checklists for the required service steps and supplementary tasks for the visit.
 

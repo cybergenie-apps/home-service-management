@@ -174,6 +174,13 @@ export async function prepareRecord(
   if (profileLocation && !previous && entity.fields.some((field) => field.key === "location") && !input.data?.location) {
     input.data = {...input.data, location:profileLocation};
   }
+  if(entity.key==="job"&&!referenceId(input.data?.location??previous?.data.location)&&!profileLocation) {
+    const ids=valueArray(input.data?.technicians??previous?.data.technicians);
+    const links=await Promise.all(ids.map(id=>recordById(db,id)));
+    for(const link of links)if(profile)await assertReferenceAccess(db,profile,link);
+    const locations=[...new Set(links.filter(link=>link.kind==="technician"&&link.location_id).map(link=>link.location_id))];
+    if(locations.length===1)input.data={...input.data,location:locations[0]};
+  }
   const zone = await timezoneFor(db,entity,input,previous);
   const data = normalizeDraft(entity,input,zone,previous);
   if(entity.key==="customer"&&data.sms_consent===true&&previous?.data.sms_consent!==true) {
@@ -235,8 +242,10 @@ export async function prepareRecord(
   const occurrence = reserve?.occurrence ? references.get(stringValue(data[reserve.occurrence])) : undefined;
   const parentId = entity.parent ? referenceId(data[entity.parent]) : null;
   const parent = parentId ? references.get(parentId) : undefined;
+  const slots=entity.key==="job"?valueArray(data.technicians).map(id=>references.get(id)!):[];
+  const slotLocations=[...new Set(slots.map(slot=>slot.location_id).filter(Boolean))];
   const location = occurrence?.location_id ?? referenceId(data.location) ?? parent?.location_id ??
-    (profileLocation || null);
+    (profileLocation || (slotLocations.length===1?slotLocations[0]:null));
   const customer = referenceId(data.customer) ?? parent?.customer_id ?? (entity.key === "customer" ? null : previous?.customer_id ?? null);
   for(const reference of references.values()) {
     if(customer && reference.customer_id && reference.customer_id!==customer) {
@@ -258,10 +267,24 @@ export async function prepareRecord(
   }
   if (customer && entity.fields.some((field) => field.key === "customer")) data.customer = customer;
 
-  const assignee = referenceId(data.assignee);
+  let assignee = referenceId(data.assignee);
+  if(entity.key==="job"&&["scheduled","in_progress"].includes(status)) {
+    if(!slots.length||slots.some(slot=>slot.status!=="active"||slot.location_id&&slot.location_id!==location))
+      throw new AppError("Choose active capacity-tracked technician slots at this location.",409,"SCHEDULE");
+    const accounts=[...new Set(slots.map(slot=>slot.assignee_id).filter((id):id is string=>!!id))];
+    const slotsChanged=JSON.stringify(valueArray(previous?.data.technicians).sort())!==JSON.stringify(valueArray(data.technicians).sort());
+    if(assignee&&!accounts.includes(assignee)&&(!slotsChanged||assignee!==previous?.assignee_id))
+      throw new AppError("Choose an account linked to the selected technician slots.",409,"SCHEDULE");
+    if(!assignee||!accounts.includes(assignee)) {
+      if(accounts.length>1) throw new AppError("Choose the assigned account from the selected technician slots.",409,"SCHEDULE");
+      assignee=accounts[0]??null;
+    }
+    data.assignee=assignee;
+  }
   if (assignee) {
     const assigneeProfile = must(await db.from("app_profiles").select("id,role,active,location_id").eq("id",assignee).maybeSingle()) as Profile | null;
     if (!assigneeProfile?.active || assigneeProfile.role === "customer" ||
+      (["job","technician"].includes(entity.key)&&assigneeProfile.role==="vendor")||
       (assigneeProfile.location_id && location && assigneeProfile.location_id !== location)) {
       throw new AppError("Select an active team member who can access this location.");
     }
@@ -294,9 +317,6 @@ export async function prepareRecord(
     entity.key === "ticket" && status === "scheduled") validScheduledTime(start,end);
   if (reserves && entity.key === "event" && !resources.length) {
     throw new AppError("Choose at least one venue space to hold this date.");
-  }
-  if (reserves && entity.key === "job" && !resources.length && !assignee) {
-    throw new AppError("Choose a technician or team member to schedule this job.");
   }
   if (reserves && occurrence && occurrence.status !== "open" &&
     (!previous || previous.parent_id !== occurrence.id || closedStates.has(previous.status) || previous.status === "waitlisted")) {

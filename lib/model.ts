@@ -70,6 +70,7 @@ export type MessageRow = {
   record_generation?:string|null;
   contact_generation?:string|null;
   portal_expires_at?:string|null;
+  workflow_guard?:RecordData|null;
   delivery_history?:{attempt:number;status:string;error:string|null}[];
 };
 export type Charge = {

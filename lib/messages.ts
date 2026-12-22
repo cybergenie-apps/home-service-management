@@ -3,7 +3,7 @@ import { collectDocument } from "./document-snapshot";
 import { z } from "zod";
 import { admin, appOrigin, integrationsMode, must } from "./database";
 import { newToken, recipientCurrent, tokenHash } from "./intake";
-import type { AppRecord, MessageRow, Profile } from "./model";
+import type { AppRecord, MessageRow, Profile, RecordData } from "./model";
 import { labelFor, stringValue } from "./model";
 import { assertManager, assertOperator, assertReader, assertReferenceAccess, definition, recordById } from "./records";
 import { isTwilioMessageSid, prepareTwilioSms, readTwilioWebhook, smsBodyLimit, submitTwilioSms, twilioInboundMessageTime, twilioXml, unconfirmedSmsNote } from "./twilio";
@@ -11,7 +11,7 @@ import { AppError, e164, parse, uuid, validSmsConsent } from "./validation";
 
 export async function queueMessage(
   row: AppRecord,
-  input: {channel:"email"|"sms";subject:string;body:string;due?:string;link?:boolean;dedup?:string},
+  input: {channel:"email"|"sms";subject:string;body:string;due?:string;link?:boolean;dedup?:string;guard?:RecordData},
   profile?:Profile,
 ) {
   if (profile) {
@@ -55,7 +55,7 @@ export async function queueMessage(
     document_snapshot:snapshot,document_token_hash:issuedToken?tokenHash(issuedToken):null,
     document_expires_at:issuedToken?expires:null,document_cc:z.email().safeParse(cc).success && cc!==recipient?cc:null,
     recipient_customer_id:contact.id,record_generation:row.access_generation,contact_generation:contact.access_generation,
-    portal_expires_at:portalToken?expires:null,request_digest:createHash("sha256").update(JSON.stringify(
+    portal_expires_at:portalToken?expires:null,workflow_guard:input.guard??null,request_digest:createHash("sha256").update(JSON.stringify(
       [row.id,input.channel,input.subject,input.body,input.due??null,!!input.link])).digest("hex")};
   const queued=must(await db.rpc("app_enqueue_customer_message",{p_message:fields,p_portal_hash:portalToken?tokenHash(portalToken):null}));
   return {status:queued?"queued":"already_queued"};
@@ -76,6 +76,8 @@ export async function queueUpdate(row:AppRecord,reason:string,dedup?:string) {
     channel:"email",subject:definition.title + " update",
     body:row.title + " is now " + labelFor(row.status).toLowerCase() + "."+arrival,link:true,
     dedup:dedup??"status:"+row.id+":"+row.version+":"+reason,
+    guard:row.kind==="job"?{status:row.status,starts_at:row.starts_at,ends_at:row.ends_at,
+      arrival_from:row.data.arrival_from??null,arrival_to:row.data.arrival_to??null}:undefined,
   });
 }
 
@@ -109,6 +111,12 @@ type Delivery = {
 async function deliver(job: MessageRow): Promise<Delivery | null> {
   const db = admin();
   if(!await recipientCurrent(db,job)) return {status:"suppressed",id:null,error:"Recipient authorization or link validity changed."};
+  if(job.workflow_guard) {
+    const item=await recordById(db,job.record_id);
+    if(Object.entries(job.workflow_guard).some(([key,value])=>
+      (key==="status"?item.status:key==="starts_at"?item.starts_at:key==="ends_at"?item.ends_at:item.data[key]??null)!==value))
+      return {status:"suppressed",id:null,error:"The record changed before delivery."};
+  }
   const contact=await recordById(db,job.recipient_customer_id!);
   const current=job.channel==="sms"?e164(stringValue(contact.data.phone)):stringValue(contact.data.email);
   if(current!==job.recipient) return {status:"suppressed",id:null,error:"The contact destination changed."};

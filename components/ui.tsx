@@ -2,7 +2,7 @@
 
 import type { Field, AppRecord, Profile, LineItem } from "@/lib/model";
 import { centsInput, localInput } from "@/lib/validation";
-import { labelFor, numberValue } from "@/lib/model";
+import { labelFor, numberValue, valueArray } from "@/lib/model";
 import {
   Activity, Archive, ArrowDownToLine, ArrowLeft, ArrowRight, Bell, CalendarDays, Check, ChevronDown, ChevronRight,
   Clock3, ClipboardList, CreditCard, FileText, Grid2X2, Inbox, LayoutDashboard, MapPin, Menu, Package, Plus, Repeat2,
@@ -106,8 +106,9 @@ export function FieldInput({field,value,change,records,people,choices,timezone,p
   const id = prefix + "-" + field.key;
   const input = (typeof value === "string" || typeof value === "number") ? String(value) : "";
   const options = choices ?? (field.type === "person" ? (people ?? []).map((person) => ({id:person.id,title:person.name}))
-    : (records ?? []).filter((row) => row.kind === field.target && !["archived","inactive"].includes(row.status))
-      .map((row) => ({id:row.id,title:row.title})));
+    : (records ?? []).filter(row=>row.kind===field.target&&(!["archived","inactive"].includes(row.status)||
+      field.key==="technicians"&&valueArray(value).includes(row.id)))
+      .map(row=>({id:row.id,title:row.title+(["archived","inactive"].includes(row.status)?" (unavailable)":"")})));
   if (field.type === "toggle") return <label className="toggle-line" htmlFor={id}>
     <input id={id} type="checkbox" checked={value === true} onChange={(event) => change(event.target.checked)}/>
     <span>{field.label}{field.hint ? <small>{field.hint}</small> : null}</span>
