@@ -69,7 +69,8 @@ export function Workspace() {
     setEditing({key:record.id,kind:record.kind,record});
   }
   function begin(kind:string,initial?:RecordDraft) {
-    setEditing({key:kind+"-"+Date.now(), kind,initial});
+    const requestId=crypto.randomUUID();
+    setEditing({key:requestId,kind,initial:{kind,title:"",...initial,requestId}});
   }
   function convert(record:AppRecord, action:Conversion) {
     const entity = app.entities.find(({key}) => key === action.target)!;
@@ -79,7 +80,8 @@ export function Workspace() {
       const field = entity.fields.find(({key}) => key === destination);
       if (field && value !== undefined) next[destination]=fieldToDraft(field,value);
     }
-    begin(action.target,{kind:action.target,title:record.title,status:action.status,data:next});
+    begin(action.target,{kind:action.target,title:record.title,status:action.status,data:next,
+      ...(record.kind==="plan"&&action.target==="job"?{occurrence:{plan:record.id,due:stringValue(record.data.next_due)}}:{})});
   }
   async function saved(record:AppRecord) {
     setUpdate(labelFor(record.status) + " · " + record.title);

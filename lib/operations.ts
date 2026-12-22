@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { admin, first, integrationsMode, must } from "./database";
-import type { AppRecord, Charge, EventRow, FileRow, MessageRow, Profile, RecordDraft } from "./model";
-import { canView, isOperator, stringValue } from "./model";
+import type { AppRecord, Charge, EventRow, FileRow, MessageRow, Profile } from "./model";
+import { canView, isOperator, numberValue, stringValue } from "./model";
 import { createPortalLink, portalRecord, portalView } from "./intake";
 import { assertManager, assertOperator, assertReader, copiedValue, definition, entityFor, prepareRecord, recordById, writePrepared } from "./records";
-import { AppError, draftSchema, fieldToDraft, parse } from "./validation";
+import { AppError, draftSchema, fieldToDraft, localInput, parse } from "./validation";
 import { csvCell, readCsv } from "./csv";
 import { queueMessage, queueUpdate } from "./messages";
 import { visibleDocumentSnapshot } from "./document-snapshot";
@@ -183,7 +183,6 @@ export async function importRecords(kind:string,source:string,preview:boolean,pr
 export async function processScheduledRecords() {
   const db = admin();
   const now = new Date();
-  const today = now.toISOString().slice(0,10);
   const expired = must(await db.from("app_records").select("*").lte("hold_until",now.toISOString()).limit(25)) as AppRecord[];
   for (const row of expired) {
     if (!entityFor(row.kind).states.includes("expired")) continue;
@@ -192,52 +191,41 @@ export async function processScheduledRecords() {
     catch (error) { if (!(error instanceof AppError && error.code === "STALE")) throw error; }
   }
 
-  const parents = definition.entities.filter((entity) => entity.key === "preventive" || entity.key === "plan" && definition.slug === "home-service-ops");
-  for (const parent of parents) {
-    const rows = must(await db.from("app_records").select("*").eq("kind",parent.key).eq("status","active")
-      .lte("data->>next_due",today).limit(20)) as AppRecord[];
-    for (const row of rows) {
-      const due = stringValue(row.data.next_due);
-      const interval = typeof row.data.interval_days === "number" ? row.data.interval_days : 30;
-      const conversion = parent.conversion?.[0];
-      if (!due || !conversion) continue;
-      const kind = conversion.target;
-      const id = stableUuid("recurrence:"+row.id+":"+due);
-      const existing = must(await db.from("app_records").select("id").eq("id",id).maybeSingle());
-      if (!existing) {
-        const entity = entityFor(kind);
-        const draft:RecordDraft = {id,kind,title:(row.title+" · "+due).slice(0,180),data:Object.fromEntries(
-          Object.entries(conversion.copy).map(([destination,source]) => [
-            destination,copiedValue(entity,destination,source === "$id" ? row.id : row.data[source]),
-          ]),
-        )};
-        const prepared = await prepareRecord(db,draft);
-        await writePrepared(db,prepared,undefined,{origin:"recurring"});
+  let visits=0,aged=0,reminders=0;
+  if(definition.slug==="home-service-ops") {
+    const plans=must(await db.rpc("app_due_service_plans",{p_limit:20})) as AppRecord[];
+    const conversion=entityFor("plan").conversion![0];
+    const target=entityFor(conversion.target);
+    for(const row of plans) {
+      const due=stringValue(row.data.next_due);
+      try {
+        const next=await prepareRecord(db,{kind:target.key,title:(row.title+" · "+due).slice(0,180),
+          data:Object.fromEntries(Object.entries(conversion.copy).map(([destination,source])=>[
+            destination,copiedValue(target,destination,source==="$id"?row.id:row.data[source]),
+          ]))});
+        const saved=await writePrepared(db,next,undefined,{origin:"recurring",plan_id:row.id,plan_due:due});
+        if(saved.id===next.row.id)visits++;
+      } catch(error) {
+        if(!(error instanceof AppError&&error.code==="STALE"))console.warn("Could not prepare recurring visit");
       }
-      const nextDue = new Date(Date.parse(due+"T00:00:00Z")+86400000*interval).toISOString().slice(0,10);
-      const next = await prepareRecord(db,{kind:row.kind,title:row.title,version:row.version,data:{next_due:nextDue}},row);
-      try { await writePrepared(db,next,undefined,{origin:"schedule"}); }
-      catch (error) { if (!(error instanceof AppError && error.code === "STALE")) throw error; }
+    }
+    aged=must(await db.rpc("app_age_home_invoices",{p_limit:200})) as number;
+    const due=must(await db.rpc("app_due_invoice_reminders",{p_limit:30})) as {record_id:string;reminder_date:string}[];
+    for(const next of due) {
+      try {
+        const row=await recordById(db,next.record_id);
+        if(!["open","overdue"].includes(row.status)||!row.customer_id||row.data.payment_status==="needs_review"||
+          row.amount_cents<=numberValue(row.data.paid_cents))continue;
+        const dueOn=stringValue(row.data.due_on);
+        const days=(Date.parse(localInput(now.toISOString(),stringValue(row.data.timezone)||"America/Los_Angeles").slice(0,10))-Date.parse(dueOn))/86400000;
+        if(!Number.isFinite(days)||days<0||new Date(Date.parse(dueOn)+(days>=7?7:0)*86400000).toISOString().slice(0,10)!==next.reminder_date)continue;
+        const result=await queueMessage(row,{channel:"email",subject:"Invoice reminder",body:"A balance is due on "+row.title+".",
+          link:true,dedup:"invoice:"+row.id+":"+next.reminder_date,guard:{collect_invoice:true,due_on:row.data.due_on??null}});
+        if(result.status==="queued")reminders++;
+      } catch {console.warn("Could not queue invoice reminder");}
     }
   }
-
-  if (definition.slug === "home-service-ops") {
-    const invoices = must(await db.from("app_records").select("*").eq("kind","invoice").in("status",["open","overdue"])
-      .lte("data->>due_on",today).limit(30)) as AppRecord[];
-    for (const row of invoices) {
-      if (!row.customer_id || !row.data.due_on) continue;
-      if (!["0","7"].includes(String(Math.floor((Date.parse(today)-Date.parse(stringValue(row.data.due_on)))/86400000)))) continue;
-      if (row.status === "open" && stringValue(row.data.due_on) < today) {
-        const next = await prepareRecord(db,{kind:row.kind,title:row.title,version:row.version,status:"overdue"},row);
-        try { await writePrepared(db,next,undefined,{origin:"schedule"}); }
-        catch (error) { if (!(error instanceof AppError && error.code === "STALE")) throw error; }
-      }
-      const contact = await recordById(db,row.customer_id);
-      if (contact.data.email) await queueMessage(row,{channel:"email",subject:"Invoice reminder",
-        body:"A balance is due on "+row.title+".",link:true,dedup:"invoice:"+row.id+":"+today});
-    }
-  }
-  return {expired:expired.length};
+  return {expired:expired.length,visits,aged,reminders};
 }
 
 export async function publishUpdates(row:AppRecord,previous:AppRecord|undefined) {

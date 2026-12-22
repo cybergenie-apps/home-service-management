@@ -16,7 +16,7 @@ export function parse<T>(schema: z.ZodType<T>, input: unknown): T {
 
 export const uuid = z.uuid();
 export const draftSchema = z.object({
-  id: uuid.optional(),
+  id: uuid.optional(),requestId:uuid.optional(),occurrence:z.object({plan:uuid,due:z.string().date()}).optional(),
   kind: z.string().min(2).max(40),
   title: z.string().trim().min(1, "Enter a record name.").max(180),
   status: z.string().min(2).max(40).optional(),

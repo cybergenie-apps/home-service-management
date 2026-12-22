@@ -315,3 +315,58 @@ try {
     must(await db.from("app_records").delete().in("id",[slot.id,free.id]));
   }
 }
+
+{
+  const plan=first(must(await db.from("app_records").insert({kind:"plan",title:"Synthetic recurrence",status:"active",
+    customer_id:fixture.ids.member,location_id:fixture.ids.site,data:{next_due:"2099-01-01",interval_days:30,timezone:"UTC"}})
+    .select("*").single())) as AppRecord;
+  const occurrence=(id:string)=>({p_actor:ownerId,p_row:{id,kind:"job",title:"Synthetic next visit",status:"new",
+    customer_id:plan.customer_id,location_id:plan.location_id,data:{plan:plan.id}},p_event:{plan_id:plan.id,plan_due:"2099-01-01"}});
+  let job:AppRecord|undefined;
+  try {
+    const pair=await Promise.all([db.rpc("app_save_record",occurrence(randomUUID())),db.rpc("app_save_record",occurrence(randomUUID()))]);
+    job=first(must(pair[0])) as AppRecord;
+    assert.equal(first(must(pair[1])).id,job.id);
+    const advanced=first(must(await db.from("app_records").select("*").eq("id",plan.id).single())) as AppRecord;
+    assert.equal(advanced.data.next_due,"2099-01-31");
+    assert.equal(advanced.version,plan.version+1);
+    const key=randomUUID();
+    const make=()=>db.rpc("app_save_record",{p_actor:ownerId,p_row:{id:randomUUID(),kind:"request",title:"Synthetic creation",status:"new"},
+      p_event:{request_id:key,request_digest:"synthetic"}});
+    const firstRecord=first(must(await make()));
+    assert.equal(first(must(await make())).id,firstRecord.id);
+    must(await db.from("app_records").delete().eq("id",firstRecord.id));
+  } finally {
+    if(job)must(await db.from("app_records").delete().eq("id",job.id));
+    must(await db.from("app_records").delete().eq("id",plan.id));
+  }
+}
+
+{
+  const today=new Date().toISOString().slice(0,10);
+  const oldDue=new Date(Date.now()-14*86400000).toISOString().slice(0,10);
+  const milestone=new Date(Date.now()-7*86400000).toISOString().slice(0,10);
+  const invoices=Array.from({length:31},()=>({id:randomUUID(),kind:"invoice",title:"Synthetic old due",status:"open",
+    customer_id:fixture.ids.member,amount_cents:1000,data:{due_on:oldDue,timezone:"UTC"}}));
+  const current={id:randomUUID(),kind:"invoice",title:"Synthetic current due",status:"open",customer_id:fixture.ids.member,
+    amount_cents:1000,data:{due_on:today,timezone:"UTC"}};
+  const abandoned=randomUUID();
+  try {
+    must(await db.from("app_records").insert([...invoices,current]));
+    must(await db.from("app_messages").insert(invoices.map(row=>({record_id:row.id,recipient:"synthetic@example.test",channel:"email",
+      subject:"Synthetic reminder",body:"Synthetic reminder",status:"simulated",dedup_key:"invoice:"+row.id+":"+milestone}))));
+    must(await db.from("app_messages").insert({id:abandoned,record_id:current.id,recipient:"synthetic@example.test",channel:"email",
+      subject:"Synthetic lease",body:"Synthetic lease",status:"sending",attempts:5,leased_at:"2000-01-01T00:00:00Z"}));
+    must(await db.rpc("app_age_home_invoices",{p_limit:200}));
+    assert.equal(first(must(await db.from("app_records").select("status").eq("id",invoices[0].id).single())).status,"overdue");
+    const reminders=must(await db.rpc("app_due_invoice_reminders",{p_limit:30})) as {record_id:string}[];
+    assert.ok(reminders.some(row=>row.record_id===current.id));
+    must(await db.rpc("app_claim_messages",{p_limit:1}));
+    assert.equal(first(must(await db.from("app_messages").select("status").eq("id",abandoned).single())).status,"unconfirmed");
+  } finally {
+    const ids=[...invoices.map(row=>row.id),current.id];
+    must(await db.from("app_messages").delete().in("record_id",ids));
+    must(await db.from("app_records").delete().in("id",ids));
+  }
+  console.log("✓ Due reminders, overdue classification, and abandoned final lease");
+}

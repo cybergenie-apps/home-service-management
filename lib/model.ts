@@ -29,12 +29,15 @@ export type AppRecord = {
   amount_cents: number;
   version: number;
   access_generation?: string;
+  operation_reused?:boolean;
   created_at: string;
   updated_at: string;
 };
 
 export type RecordDraft = {
   id?: string;
+  requestId?:string;
+  occurrence?:{plan:string;due:string};
   kind: string;
   title: string;
   status?: string;
@@ -61,6 +64,7 @@ export type MessageRow = {
   status: string;
   due_at: string;
   leased_at: string | null;
+  submitted_at?:string|null;
   last_error: string | null;
   provider_id: string | null;
   attempts: number;

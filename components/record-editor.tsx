@@ -55,6 +55,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
   const [refundAmount,setRefundAmount] = useState("");
   const refundRequest=useRef("");
   const messageRequest=useRef<string|null>(null);
+  const creationRequest=useRef<string|null>(initial?.requestId??null);
   const [recoverCheckout,setRecoverCheckout]=useState("");
   const [checkoutSession,setCheckoutSession]=useState("");
   const operator = isOperator(profile);
@@ -93,9 +94,10 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
     const allowed = operator ? data : Object.fromEntries(Object.entries(data)
       .filter(([key])=>(profile.role==="technician"?["checked_steps","completion","notes"]:["starts_at","ends_at","resolution"]).includes(key)));
     const item = await run(() => requestJson<AppRecord>("record",{id,kind:entity.key,title,status,version:record?.version,
+      requestId:id?undefined:(creationRequest.current??=crypto.randomUUID()),occurrence:id?undefined:initial?.occurrence,
       data:{...allowed,...(operator&&additional.length?{custom_values:custom}:{})}}));
     if (!item) return;
-    setStatus(item.status);setTitle(item.title);setData(beginning(entity,item));setNotice("Saved.");
+    setStatus(item.status);setTitle(item.title);setData(beginning(entity,item));setNotice(item.operation_reused&&initial?.occurrence?"This visit already exists. Review its schedule.":"Saved.");
     await onSave(item);
   }
   async function start(purpose:PaymentPurpose) {

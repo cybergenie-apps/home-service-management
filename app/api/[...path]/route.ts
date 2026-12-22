@@ -175,9 +175,9 @@ async function handlePost(request:Request, path:string[]) {
     case "record": {
       const body = parse(draftSchema,input);
       const previous = body.id ? await recordById(admin(),body.id) : undefined;
-      const row = await saveRecord(body,profile);
-      await publishUpdates(row,previous);
-      return appResponse(visibleRecord(profile,row),body.id ? 200 : 201);
+      const {row,reused} = await saveRecord(body,profile);
+      if(!reused)await publishUpdates(row,previous);
+      return appResponse({...visibleRecord(profile,row),operation_reused:reused},body.id||reused?200:201);
     }
     case "share": {
       const body = parse(z.object({id:uuid}),input);

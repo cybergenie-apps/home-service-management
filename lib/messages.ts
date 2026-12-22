@@ -4,7 +4,7 @@ import { z } from "zod";
 import { admin, appOrigin, integrationsMode, must } from "./database";
 import { newToken, recipientCurrent, tokenHash } from "./intake";
 import type { AppRecord, MessageRow, Profile, RecordData } from "./model";
-import { labelFor, stringValue } from "./model";
+import { labelFor, numberValue, stringValue } from "./model";
 import { assertManager, assertOperator, assertReader, assertReferenceAccess, definition, recordById } from "./records";
 import { isTwilioMessageSid, prepareTwilioSms, readTwilioWebhook, smsBodyLimit, submitTwilioSms, twilioInboundMessageTime, twilioXml, unconfirmedSmsNote } from "./twilio";
 import { AppError, e164, parse, uuid, validSmsConsent } from "./validation";
@@ -113,8 +113,10 @@ async function deliver(job: MessageRow): Promise<Delivery | null> {
   if(!await recipientCurrent(db,job)) return {status:"suppressed",id:null,error:"Recipient authorization or link validity changed."};
   if(job.workflow_guard) {
     const item=await recordById(db,job.record_id);
+    const invoiceEligible=item.kind==="invoice"&&["open","overdue"].includes(item.status)&&
+      item.amount_cents>numberValue(item.data.paid_cents)&&item.data.payment_status!=="needs_review";
     if(Object.entries(job.workflow_guard).some(([key,value])=>
-      (key==="status"?item.status:key==="starts_at"?item.starts_at:key==="ends_at"?item.ends_at:item.data[key]??null)!==value))
+      (key==="collect_invoice"?invoiceEligible:key==="status"?item.status:key==="starts_at"?item.starts_at:key==="ends_at"?item.ends_at:item.data[key]??null)!==value))
       return {status:"suppressed",id:null,error:"The record changed before delivery."};
   }
   const contact=await recordById(db,job.recipient_customer_id!);
@@ -133,6 +135,11 @@ async function deliver(job: MessageRow): Promise<Delivery | null> {
     const key = process.env.RESEND_API_KEY;
     const from = process.env.RESEND_FROM;
     if (!key || !from) throw new AppError("Configure Resend before sending email.",503,"CONFIG");
+    if(job.submitted_at&&Date.now()-Date.parse(job.submitted_at)>=23*60*60*1000)
+      return {status:"unconfirmed",id:null,error:"Review the previous delivery before resending."};
+    const reserved=must(await db.from("app_messages").update({submitted_at:job.submitted_at??new Date().toISOString()})
+      .eq("id",job.id).eq("status","sending").eq("attempts",job.attempts).select("id").maybeSingle());
+    if(!reserved)return null;
     const response = await fetch("https://api.resend.com/emails",{
       method:"POST",headers:{"Authorization":"Bearer "+key,"Content-Type":"application/json","Idempotency-Key":job.id},
       body:JSON.stringify({from,to:[job.recipient],subject:job.subject,text:job.body,
@@ -174,7 +181,7 @@ export async function processMessages() {
     } catch (error) {
       const reason = error instanceof AppError ? error.message : "The provider could not be reached.";
       must(await db.from("app_messages").update({
-        status: job.attempts >= 5 ? "failed" : "retry",
+        status: job.attempts >= 5 ? (job.channel==="email"&&(!(error instanceof AppError)||error.code==="PROVIDER")?"unconfirmed":"failed") : "retry",
         due_at: retryAt,
         last_error: reason,
         leased_at: null,

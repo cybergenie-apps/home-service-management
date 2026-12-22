@@ -1,6 +1,6 @@
 import { customFields,fieldTargets,updateCustomValues } from "./custom-fields";
 import { recoverableConfiguration } from "./configuration";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { definition as appDefinition } from "./definition";
 import { admin, first, must, type AdminClient } from "./database";
 import { checkedSteps, checklistTitles } from "./service-checklist";
@@ -380,8 +380,29 @@ export async function writePrepared(db: AdminClient, prepared: Prepared, profile
   })) as AppRecord | AppRecord[]);
 }
 
+function canonicalDraft(value:unknown):unknown {
+  if(Array.isArray(value))return value.map(canonicalDraft);
+  if(value&&typeof value==="object")return Object.fromEntries(Object.entries(value).sort(([a],[b])=>a.localeCompare(b))
+    .map(([key,entry])=>[key,canonicalDraft(entry)]));
+  return value;
+}
+
 export async function saveRecord(draft: RecordDraft, profile: Profile) {
   const db = admin();
+  const event:RecordData={};
+  if(draft.requestId) {
+    if(draft.id)throw new AppError("Use a creation request only for a new record.");
+    assertOperator(profile);
+    const digest=createHash("sha256").update(JSON.stringify(canonicalDraft(draft))).digest("hex");
+    const matches=must(await db.rpc("app_record_retry",{p_actor:profile.id,p_request:draft.requestId,p_digest:digest})) as AppRecord[];
+    if(matches.length){assertReader(profile,matches[0]);return {row:matches[0],reused:true};}
+    event.request_id=draft.requestId;event.request_digest=digest;
+  }
+  if(draft.occurrence) {
+    if(draft.id||draft.kind!=="job"||draft.data?.plan!==draft.occurrence.plan)throw new AppError("Choose a service plan for this new visit.");
+    assertOperator(profile);
+    event.plan_id=draft.occurrence.plan;event.plan_due=draft.occurrence.due;
+  }
   const previous = draft.id ? await recordById(db,draft.id) : undefined;
   if(previous) assertReader(profile,previous);
   if (previous && previous.kind !== draft.kind) throw new AppError("This record type cannot change.");
@@ -390,7 +411,9 @@ export async function saveRecord(draft: RecordDraft, profile: Profile) {
   }
   if (previous && draft.version === undefined) throw new AppError("Refresh this record before changing it.",409,"STALE");
   const prepared = await prepareRecord(db,draft,previous,profile);
-  return writePrepared(db,prepared,profile);
+  const row=await writePrepared(db,prepared,profile,event);
+  assertReader(profile,row);
+  return {row,reused:!draft.id&&row.id!==prepared.row.id};
 }
 
 export async function listWorkspace(profile: Profile) {

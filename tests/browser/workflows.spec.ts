@@ -756,3 +756,14 @@ test("public quote retries and guest messages are bounded by their operation ide
   for(let i=0;i<2;i++)expect((await page.request.post("/api/portal",{data:message})).ok()).toBeTruthy();
   expect((await page.request.post("/api/portal",{data:{...message,text:"Conflicting update"}})).status()).toBe(409);
 });
+
+test("the same workspace creation attempt opens the existing record after retry",async({page})=>{
+  await signIn(page);
+  const draft={requestId:randomUUID(),kind:"request",title:"Synthetic retryable record",status:"new",data:{notes:"Synthetic"}};
+  const first=await page.request.post("/api/record",{data:draft});
+  expect(first.status(),await first.text()).toBe(201);
+  const second=await page.request.post("/api/record",{data:draft});
+  expect(second.status(),await second.text()).toBe(200);
+  expect((await second.json()).id).toBe((await first.json()).id);
+  expect((await page.request.post("/api/record",{data:{...draft,title:"Conflicting create"}})).status()).toBe(409);
+});
