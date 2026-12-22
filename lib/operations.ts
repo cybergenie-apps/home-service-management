@@ -7,6 +7,7 @@ import { assertManager, assertOperator, assertReader, copiedValue, definition, e
 import { AppError, draftSchema, fieldToDraft, parse } from "./validation";
 import { csvCell, readCsv } from "./csv";
 import { queueMessage, queueUpdate } from "./messages";
+import { visibleDocumentSnapshot } from "./document-snapshot";
 
 export function stableUuid(value:string) {
   const hex = createHash("sha256").update(value).digest("hex");
@@ -35,6 +36,7 @@ export async function recordDetails(profile:Profile,id:string) {
   const attempts=snapshotIds.length?must(await db.from("app_message_attempts").select("message_id,attempt,status,error")
     .in("message_id",snapshotIds).order("attempt"))??[]:[];
   return {files,events,messages:messages.map(job=>({...job,
+    document_snapshot:job.document_snapshot?visibleDocumentSnapshot(id,job.document_snapshot,profile):null,
     delivery_history:attempts.filter(row=>row.message_id===job.id)})),
     payments:must(paymentResult) as Charge[],creditsUsed:(must(creditResult) as unknown[]).length};
 }
@@ -42,8 +44,9 @@ export async function recordDetails(profile:Profile,id:string) {
 export async function teamDirectory(profile:Profile) {
   if (!isOperator(profile)) return [];
   const db = admin();
-  return must(await db.from("app_profiles").select("id,name,role,active,location_id").neq("role","customer")
-    .eq("active",true).order("name").limit(300)) as Profile[];
+  let query=db.from("app_profiles").select("id,name,role,active,location_id").neq("role","customer").eq("active",true);
+  if(profile.role==="staff"&&profile.location_id) query=query.or("location_id.is.null,location_id.eq."+profile.location_id);
+  return must(await query.order("name").limit(300)) as Profile[];
 }
 
 export async function inviteTeam(
@@ -51,6 +54,7 @@ export async function inviteTeam(
 ) {
   assertManager(profile);
   if (profile.role !== "owner" && input.role === "manager") throw new AppError("Only an owner can invite a manager.",403);
+  if (input.role === "manager" && input.location) throw new AppError("Managers have access to all locations.");
   if (integrationsMode() !== "live") throw new AppError("Team invitations use your configured Supabase mail setup.",409);
   const db = admin();
   if (input.location && (await recordById(db,input.location)).kind !== "location") throw new AppError("Choose a valid location.");
@@ -85,9 +89,10 @@ export async function uploadFile(file:File,id:string|undefined,profile:Profile|u
       throw new AppError("This request is closed to photo uploads.",403);
     }
   } else {
-    if (!id || !profile || profile.role === "customer") throw new AppError("You do not have upload access.",403);
+    if (!id || !profile || !isOperator(profile) && profile.role !== "technician") throw new AppError("You do not have upload access.",403);
     row = await recordById(db,id);
     assertReader(profile,row);
+    if(profile.role==="technician" && !["scheduled","in_progress"].includes(row.status)) throw new AppError("Use an active assigned job.",403);
   }
   const existing = must(await db.from("app_files").select("id").eq("record_id",row.id).limit(20));
   if ((existing?.length ?? 0) >= 20) throw new AppError("This item already has 20 attachments.");

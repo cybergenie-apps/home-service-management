@@ -7,8 +7,36 @@ import type { AppDefinition, Entity } from "../lib/model";
 import { allowedPayments } from "../lib/payment-rules";
 import { csvCell, readCsv } from "../lib/csv";
 import { e164, localInput, moneyCents, normalizeDraft, toInstant, totalAmount } from "../lib/validation";
+import { createPortalLink, submitIntake } from "../lib/intake";
+import { randomUUID } from "node:crypto";
+import type { AppRecord, Profile } from "../lib/model";
+import { visibleDocumentSnapshot } from "../lib/document-snapshot";
 
 const app:AppDefinition = definition;
+function sampleRecord(input:Partial<AppRecord>={}):AppRecord {
+  return {id:randomUUID(),kind:"customer",title:"Sample",status:"active",data:{},customer_id:null,location_id:null,
+    parent_id:null,assignee_id:null,starts_at:null,ends_at:null,hold_until:null,amount_cents:0,version:1,
+    created_at:"2026-11-30T00:00:00Z",updated_at:"2026-11-30T00:00:00Z",...input};
+}
+test("customer link issuance and quote inputs enforce their documented boundaries", async () => {
+  const technician:Profile={id:randomUUID(),name:"Test technician",role:"technician",active:true,location_id:null,customer_id:null};
+  await assert.rejects(createPortalLink(technician,randomUUID()),{status:403});
+  await assert.rejects(submitIntake({requestId:randomUUID(),mode:"request",offer:randomUUID(),
+    data:{address:"Test address",notes:"Test request"},name:"Test customer",email:"example@example.test",phone:"",smsConsent:false,waitlist:false}),{status:400});
+});
+
+test("issued office documents retain only authorized and typed related labels",()=>{
+  const location=randomUUID();
+  const profile:Profile={id:randomUUID(),name:"Test staff",role:"staff",active:true,location_id:location,customer_id:null};
+  const customer=sampleRecord({title:"Sample customer",data:{company:"Sample company",email:"customer@example.test"}});
+  const unrelated=sampleRecord({kind:"job",location_id:randomUUID(),amount_cents:10000});
+  const invoice=sampleRecord({kind:"invoice",location_id:location,customer_id:customer.id,data:{notes:unrelated.id,customer:customer.id}});
+  const rows=visibleDocumentSnapshot(invoice.id,[invoice,customer,unrelated],profile);
+  assert.deepEqual(rows?.map(row=>row.id),[invoice.id,customer.id]);
+  assert.deepEqual(rows?.[1].data,{company:"Sample company"});
+  assert.equal(rows?.[1].amount_cents,0);
+  assert.equal(visibleDocumentSnapshot(invoice.id,[invoice,customer],{...profile,location_id:randomUUID()}),null);
+});
 test("vertical forms and transitions only reference supported business records", () => {
   const kinds = new Set(app.entities.map(({key})=>key));
   assert.equal(kinds.size,app.entities.length);

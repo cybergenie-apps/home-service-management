@@ -2,7 +2,7 @@ import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import type { Intake, AppRecord, FieldValue, Profile, PublicOffer, PortalView, RecordData } from "./model";
 import { labelFor, numberValue, stringValue } from "./model";
 import { admin, first, must, type AdminClient } from "./database";
-import { assertReader, copiedValue, definition, entityFor, prepareRecord, recordById, writePrepared } from "./records";
+import { assertOperator, assertReader, copiedValue, definition, entityFor, prepareRecord, recordById, writePrepared } from "./records";
 import { AppError, e164, type IntakeInput } from "./validation";
 import { allowedPayments } from "./payment-rules";
 
@@ -62,10 +62,10 @@ export async function portalRecord(db: AdminClient, token: string) {
 }
 
 export async function createPortalLink(profile: Profile, id: string) {
+  assertOperator(profile);
   const db = admin();
   const row = await recordById(db,id);
   assertReader(profile,row);
-  if (profile.role === "vendor") throw new AppError("A manager can share a customer link.",403,"ACCESS");
   if (entityFor(row.kind).section !== "operations") throw new AppError("Choose a workflow record to share.");
   const token = newToken();
   const expires = new Date(Date.now() + 30*86400000).toISOString();
@@ -79,8 +79,11 @@ function inputValue(value: unknown): FieldValue {
 }
 
 export async function submitIntake(input: IntakeInput) {
-  const db = admin();
   const mode = modeFor(input.mode);
+  if ((!mode.catalog && input.offer) || (mode.catalog && !input.offer)) {
+    throw new AppError("Choose an available option for this request.");
+  }
+  const db = admin();
   const entity = entityFor(mode.kind);
   const data = Object.fromEntries(Object.entries(input.data).filter(([key]) => mode.fields.includes(key)));
   const offer = input.offer ? await recordById(db,input.offer) : null;

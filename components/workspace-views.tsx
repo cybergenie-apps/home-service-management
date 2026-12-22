@@ -190,7 +190,7 @@ export function Team({team,records,profile,mode,refresh}:{team:Profile[];records
           </select></label>
           {role==="customer"?<label className="field"><span>Customer record</span><select name="customer" required>
             <option value="">Choose a customer</option>{records.filter((row)=>row.kind==="customer").map((row)=><option key={row.id} value={row.id}>{row.title}</option>)}
-          </select></label>:<label className="field"><span>Location access</span><select name="location">
+          </select></label>:role==="manager"?<p className="muted">Managers have access to all locations.</p>:<label className="field"><span>Location access</span><select name="location">
             <option value="">All locations</option>{records.filter((row)=>row.kind==="location").map((row)=><option key={row.id} value={row.id}>{row.title}</option>)}
           </select></label>}
         </div>

@@ -1,20 +1,48 @@
 import { createHash } from "node:crypto";
 import { admin,must } from "./database";
 import { assertOperator,assertReader,entityFor,recordById } from "./records";
-import type { AppRecord,Profile } from "./model";
+import { canView, valueArray, type AppRecord, type Profile } from "./model";
 import { AppError } from "./validation";
 
-export async function collectDocument(row:AppRecord) {
+function documentReferences(row:AppRecord) {
+  const entity=entityFor(row.kind);
+  const references=new Map<string,string>();
+  for(const field of entity.fields) {
+    if(!field.target) continue;
+    const value=row.data[field.key];
+    for(const id of typeof value==="string"?[value]:valueArray(value)) references.set(id,field.target);
+  }
+  if(row.customer_id) references.set(row.customer_id,"customer");
+  if(row.location_id) references.set(row.location_id,"location");
+  return references;
+}
+
+function documentReferenceVisible(row:AppRecord, related:AppRecord, profile?:Profile) {
+  if(!profile || profile.role!=="staff" || !profile.location_id) return true;
+  return related.location_id===profile.location_id || related.kind==="location" && related.id===profile.location_id ||
+    !related.location_id && (related.kind==="service" || related.kind==="customer" && related.id===row.customer_id);
+}
+
+function documentLabel(row:AppRecord):AppRecord {
+  // Keep the location for authorization when a stored snapshot is read later.
+  return {id:row.id,kind:row.kind,title:row.title,status:"",data:row.kind==="customer"?{company:row.data.company??null}:{},
+    location_id:row.location_id,customer_id:null,parent_id:null,assignee_id:null,starts_at:null,ends_at:null,
+    hold_until:null,amount_cents:0,version:0,created_at:"",updated_at:""};
+}
+
+export function visibleDocumentSnapshot(id:string, stored:AppRecord[], profile?:Profile) {
+  const row=stored.find(item=>item.id===id && ["estimate","invoice"].includes(item.kind));
+  if(!row || profile && !canView(profile,row)) return null;
+  const refs=documentReferences(row);
+  const linked=stored.filter(item=>item.id!==row.id && refs.get(item.id)===item.kind && documentReferenceVisible(row,item,profile));
+  return [row,...linked.map(documentLabel)];
+}
+
+export async function collectDocument(row:AppRecord,profile?:Profile) {
   if(!["estimate","invoice"].includes(row.kind)) return null;
-  const ids=[...new Set([row.customer_id,row.location_id,row.parent_id,
-    ...Object.values(row.data).flatMap<unknown>(value=>Array.isArray(value)?value:[value]).filter((value):value is string=>
-      typeof value==="string"&&/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)),
-  ].filter((id):id is string=>!!id))].slice(0,50);
+  const ids=[...documentReferences(row).keys()];
   const records=ids.length ? must(await admin().from("app_records").select("*").in("id",ids)) as AppRecord[]:[];
-  return [
-    row,
-    ...records.filter(record=>record.id!==row.id).map(record=>({...record,data:{company:record.data.company??null}})),
-  ];
+  return visibleDocumentSnapshot(row.id,[row,...records],profile);
 }
 
 export async function readDocumentSnapshot(profile:Profile,id:string,message:string) {
@@ -24,7 +52,9 @@ export async function readDocumentSnapshot(profile:Profile,id:string,message:str
   assertReader(profile,record);
   const row=must(await db.from("app_messages").select("document_snapshot").eq("id",message).eq("record_id",id).maybeSingle());
   if(!row?.document_snapshot) throw new AppError("This sent document is unavailable.",404);
-  return {records:row.document_snapshot as AppRecord[]};
+  const records=visibleDocumentSnapshot(id,row.document_snapshot as AppRecord[],profile);
+  if(!records) throw new AppError("This sent document is unavailable.",404);
+  return {records};
 }
 
 export async function readIssuedDocument(token:string) {
@@ -40,6 +70,6 @@ export async function readIssuedDocument(token:string) {
   const data=Object.fromEntries(Object.entries(row.data).filter(([name])=>fields.has(name)));
   const customer=stored?.find(item=>item.id===row.customer_id&&item.kind==="customer");
   const rows:AppRecord[]=[{...row,data,assignee_id:null,parent_id:null,location_id:null}];
-  if(customer)rows.push({...customer,data:{company:customer.data.company??null},assignee_id:null,parent_id:null,location_id:null});
+  if(customer)rows.push({...documentLabel(customer),location_id:null});
   return {id:row.id,rows};
 }

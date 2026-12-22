@@ -4,7 +4,7 @@ import { admin, appOrigin, integrationsMode, must } from "./database";
 import { newToken, tokenHash } from "./intake";
 import type { AppRecord, MessageRow, Profile } from "./model";
 import { labelFor, stringValue } from "./model";
-import { assertOperator, assertReader, definition, recordById } from "./records";
+import { assertOperator, assertReader, assertReferenceAccess, definition, recordById } from "./records";
 import { isTwilioMessageSid, prepareTwilioSms, readTwilioWebhook, smsBodyLimit, submitTwilioSms, twilioInboundMessageTime, twilioXml, unconfirmedSmsNote } from "./twilio";
 import { AppError, e164, parse, uuid } from "./validation";
 
@@ -20,6 +20,7 @@ export async function queueMessage(
   const db = admin();
   if (!row.customer_id) throw new AppError("Add a customer to send a message.");
   const contact = await recordById(db,row.customer_id);
+  if(profile) await assertReferenceAccess(db,profile,contact);
   const email = stringValue(contact.data.email);
   const phone = e164(stringValue(contact.data.phone));
   const recipient = input.channel === "email" ? email : phone;
@@ -29,7 +30,7 @@ export async function queueMessage(
     const blocked = must(await db.from("app_sms_opt_out").select("phone").eq("phone",phone).eq("active",true).maybeSingle());
     if (blocked) throw new AppError("This number opted out of SMS.",409,"CONSENT");
   }
-  const snapshot=input.channel==="email"?await collectDocument(row):null;
+  const snapshot=input.channel==="email"?await collectDocument(row,profile):null;
   const cc=snapshot?stringValue(row.data.document_cc):"";
   let suffix = "";
   let issuedToken: string | null = null;

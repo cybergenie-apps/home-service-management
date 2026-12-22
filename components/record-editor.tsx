@@ -168,7 +168,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
   const subscribed = detail?.payments.some((item)=>item.period && item.provider_subscription && item.status==="paid");
   const canRestore=record?.status==="archived"&&recoverableConfiguration.has(entity.key);
   const manager=profile.role==="owner"||profile.role==="manager";
-  const choices = record && profile.role !== "vendor" ? allowedStates(entity,record.status)
+  const choices = canRestore ? ["archived"] : record && profile.role !== "vendor" ? allowedStates(entity,record.status)
     : record && profile.role === "vendor" ? allowedStates(entity,record.status).filter((item)=>[record.status,"scheduled","in_progress","completed"].includes(item))
     : entity.states;
   const related = id ? records.filter((row)=>row.parent_id===id || row.data.asset===id || row.data.plan===id ||
@@ -275,7 +275,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
           <h3>Attachments</h3>
           {detail?.files.length ? <div className="attachment-list">{detail.files.map((file)=><a className="button subtle small" href={"/api/file?id="+file.id}
             key={file.id}><Glyph name="download" size={16}/>{file.filename}</a>)}</div>:<p className="muted">No attachments yet.</p>}
-          {editable ? <label className="field"><span>Attach photos or PDFs</span><input type="file" disabled={busy||!detail} multiple
+          {editable && (profile.role!=="technician" || ["scheduled","in_progress"].includes(record.status)) ? <label className="field"><span>Attach photos or PDFs</span><input type="file" disabled={busy||!detail} multiple
             accept="image/jpeg,image/png,image/webp,application/pdf" onChange={(event)=>{
               const files=Array.from(event.currentTarget.files??[]);
               event.currentTarget.value="";

@@ -7,7 +7,7 @@ import { localInput } from "../../lib/validation";
 
 const fixture = JSON.parse(readFileSync("artifacts/demo.json","utf8")) as {
   ids:Record<string,string>;owner:string;vendor:string;ownerEmail:string;vendorEmail:string;guestEmail:string;
-  otherEmail:string;password:string;unusedAt:string;unusedEnd:string;
+  otherEmail:string;scopedEmail:string;password:string;unusedAt:string;unusedEnd:string;
 };
 const zone = "America/Los_Angeles";
 const dialog = (page:Page) => page.getByRole("dialog");
@@ -478,6 +478,8 @@ testWithGuest("field staff see only assigned work and redacted site history, and
   expect(scoped[0]).toMatchObject({amount_cents:0,customer_id:null});
   const denied=await guest.request.get("/api/record?id="+fixture.ids.otherRecord);
   expect(denied.status()).toBe(404);
+  expect((await guest.request.post("/api/share",{data:{id:job.id}})).status()).toBe(403);
+  expect((await guest.request.post("/api/record",{data:{id:fixture.ids.otherRecord,kind:"job",title:"Sample",version:1,status:"completed"}})).status()).toBe(404);
   const redacted=await guest.request.get("/api/jobs/history?id="+job.id);
   expect(redacted.ok(),await redacted.text()).toBeTruthy();
   const history=await redacted.json();
@@ -622,6 +624,8 @@ testWithGuest("archiving shared configuration respects dependencies and restores
   const archived=await put(archive);
   await signIn(guest,fixture.guestEmail);
   expect((await guest.request.post("/api/configuration/restore",{data:{id:archived.id,version:archived.version}})).status()).toBe(403);
+  await signIn(guest,fixture.scopedEmail);
+  expect((await guest.request.post("/api/record",{data:{...archive,version:archived.version,status:"active"}})).status()).toBe(403);
   await page.goto("/workspace?record="+archived.id);
   const restore=dialog(page).getByRole("button",{name:"Restore configuration",exact:true});
   await expect(restore).toBeVisible();

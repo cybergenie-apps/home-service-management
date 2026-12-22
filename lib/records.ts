@@ -1,4 +1,5 @@
 import { customFields,fieldTargets,updateCustomValues } from "./custom-fields";
+import { recoverableConfiguration } from "./configuration";
 import { randomUUID } from "node:crypto";
 import { definition as appDefinition } from "./definition";
 import { admin, first, must, type AdminClient } from "./database";
@@ -36,6 +37,17 @@ export function assertManager(profile: Profile) {
   if (profile.role !== "owner" && profile.role !== "manager") throw new AppError("This action requires a manager.",403,"ACCESS");
 }
 
+export async function assertReferenceAccess(db:AdminClient, profile:Profile, record:AppRecord) {
+  const location=profile.role==="staff"?profile.location_id:null;
+  if(!location || record.location_id===location || record.kind==="location"&&record.id===location) return;
+  if(!record.location_id && ["service","technician"].includes(record.kind)) return;
+  if(!record.location_id && record.kind==="customer") {
+    const related=must(await db.from("app_records").select("id").eq("customer_id",record.id).eq("location_id",location).limit(1));
+    if(related?.length) return;
+  }
+  throw new AppError("Choose records available at your assigned location.",403,"ACCESS");
+}
+
 export const vendorFields = new Set(["starts_at","ends_at","resolution"]);
 export const vendorStatuses = new Set(["scheduled","in_progress","completed"]);
 
@@ -50,7 +62,7 @@ function referenceId(value: unknown) {
   return typeof value === "string" && value ? parse(uuid,value) : null;
 }
 
-async function referenceRecords(db: AdminClient, entity: Entity, data: RecordData) {
+async function referenceRecords(db: AdminClient, entity: Entity, data: RecordData, profile?:Profile) {
   const linked = entity.fields.flatMap((field) => {
     if (!field.target) return [];
     const ids = field.type === "references" ? valueArray(data[field.key]) : [referenceId(data[field.key])].filter((id):id is string => !!id);
@@ -59,6 +71,9 @@ async function referenceRecords(db: AdminClient, entity: Entity, data: RecordDat
   const ids = [...new Set(linked.map((link) => link.id))];
   if (!ids.length) return new Map<string, AppRecord>();
   const rows = must(await db.from("app_records").select("*").in("id",ids)) as AppRecord[];
+  if(profile?.role==="staff" && profile.location_id) {
+    for(const row of rows) await assertReferenceAccess(db,profile,row);
+  }
   const byId = new Map(rows.map((row) => [row.id,row]));
   if (linked.some(({id,kind}) => byId.get(id)?.kind !== kind)) {
     throw new AppError("A selected item is missing or is the wrong type.");
@@ -125,13 +140,13 @@ export async function prepareRecord(
   previous?: AppRecord,
   profile?: Profile,
 ): Promise<Prepared> {
+  if(profile && previous) assertReader(profile,previous);
   const entity = entityFor(draft.kind);
   const status = draft.status ?? previous?.status ?? entity.states[0];
   if (!entity.states.includes(status) || (previous && !allowedStates(entity,previous.status).includes(status))) {
     throw new AppError("This status change is not available.",409,"STATUS");
   }
   if (profile) {
-    if (previous) assertReader(profile,previous);
     if (profile.role==="technician") {
       const fields=new Set(["checked_steps","completion","notes"]);
       if (!previous || previous.kind!=="job" || previous.assignee_id!==profile.id ||
@@ -153,6 +168,9 @@ export async function prepareRecord(
   }
   const input: RecordDraft = { ...draft, data: { ...draft.data } };
   const profileLocation = profile?.role === "staff" && profile.location_id;
+  if(profileLocation && input.data?.location && input.data.location!==profileLocation) {
+    throw new AppError("Choose your assigned location.",403,"ACCESS");
+  }
   if (profileLocation && !previous && entity.fields.some((field) => field.key === "location") && !input.data?.location) {
     input.data = {...input.data, location:profileLocation};
   }
@@ -167,7 +185,7 @@ export async function prepareRecord(
     if(url?.protocol!=="https:"||url.username||url.password) throw new AppError("Use a public HTTPS logo URL.");
   }
   if (entity.key === "coupon" && data.code) data.code = stringValue(data.code).trim().toUpperCase();
-  const references = await referenceRecords(db,entity,data);
+  const references = await referenceRecords(db,entity,data,profile);
   if (entity.key === "service") {
     data.required_steps_template = checklistTitles(stringValue(data.required_steps_template)).join("\n") || null;
   }
@@ -206,9 +224,6 @@ export async function prepareRecord(
     typeof value === "string" ? [value] : valueArray(value)));
   for (const link of references.values()) {
     if (link.status === "archived" && !previousRefIds.has(link.id)) throw new AppError("A selected item is archived.");
-    if (profileLocation && link.location_id && link.location_id !== profileLocation) {
-      throw new AppError("Choose records at your assigned location.",403,"ACCESS");
-    }
   }
 
   const reserve = entity.reserve;
@@ -218,6 +233,11 @@ export async function prepareRecord(
   const location = occurrence?.location_id ?? referenceId(data.location) ?? parent?.location_id ??
     (profileLocation || null);
   const customer = referenceId(data.customer) ?? parent?.customer_id ?? (entity.key === "customer" ? null : previous?.customer_id ?? null);
+  for(const reference of references.values()) {
+    if(customer && reference.customer_id && reference.customer_id!==customer) {
+      throw new AppError("Choose related records for the same customer.",409,"REFERENCE");
+    }
+  }
   if (profileLocation && location !== profileLocation && previous?.id !== profileLocation) {
     throw new AppError("Choose your assigned location.",403,"ACCESS");
   }
@@ -336,7 +356,11 @@ export async function writePrepared(db: AdminClient, prepared: Prepared, profile
 export async function saveRecord(draft: RecordDraft, profile: Profile) {
   const db = admin();
   const previous = draft.id ? await recordById(db,draft.id) : undefined;
+  if(previous) assertReader(profile,previous);
   if (previous && previous.kind !== draft.kind) throw new AppError("This record type cannot change.");
+  if(previous?.status==="archived" && recoverableConfiguration.has(previous.kind) && draft.status && draft.status!==previous.status) {
+    throw new AppError("Use Restore configuration to restore this item.",403,"ACCESS");
+  }
   if (previous && draft.version === undefined) throw new AppError("Refresh this record before changing it.",409,"STALE");
   const prepared = await prepareRecord(db,draft,previous,profile);
   return writePrepared(db,prepared,profile);

@@ -10,7 +10,7 @@ import type { AppRecord, Charge } from "../lib/model";
 loadEnvFile(".env.local");
 assert.equal(integrationsMode(),"demo","Tests require a loopback database with synthetic data.");
 const fixture = JSON.parse(readFileSync("artifacts/demo.json","utf8")) as {
-  ids:Record<string,string>;ownerEmail:string;guestEmail:string;scopedEmail:string;password:string;
+  ids:Record<string,string>;ownerEmail:string;guestEmail:string;scopedEmail:string;password:string;owner:string;staff:string;
   unusedAt:string;unusedEnd:string;
 };
 const db = admin();
@@ -28,6 +28,19 @@ assert.ok((await anon.from("app_records").select("id")).error,"Anonymous callers
 const unauthorized = await guest.rpc("app_save_record",{p_actor:null,p_row:{id:randomUUID(),kind:"job",title:"Guest write",status:"new"}});
 assert.ok(unauthorized.error,"Authenticated customers cannot directly invoke privileged mutation.");
 console.log("✓ Migrations, authentication, row access, and restricted RPCs");
+
+{
+  const id=randomUUID();
+  const start="2020-04-02T16:00:00Z",end="2020-04-02T17:00:00Z";
+  must(await db.from("app_job_time").insert({id,job_id:null,location_id:fixture.ids.remote,person_id:fixture.owner,started_at:start,ended_at:end,note:"Synthetic standalone hours"}));
+  try {
+    const result=await db.rpc("app_log_job_time",{p_job:fixture.ids.primary,p_actor:fixture.staff,p_action:"manual",p_request:id,
+      p_person:fixture.owner,p_start:start,p_end:end,p_note:"Synthetic standalone hours"});
+    assert.ok(result.error,"A request from another scope cannot resolve as a job time retry.");
+  } finally {
+    must(await db.from("app_job_time").delete().eq("id",id));
+  }
+}
 
 {
   const phone = "+14155550116";
