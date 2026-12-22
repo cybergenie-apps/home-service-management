@@ -4,7 +4,7 @@ import { adjustmentFields, amount, assignee, contact, count, customer, date, des
 
 export const definition: AppDefinition = {
   slug:"home-service-ops",title:"Home Service Ops",
-  headline:"Get the work booked and done.",
+  headline:"Request home service",
   summary:"Run estimates, dispatch, service visits, and invoices from one workspace.",
   workspaceIntro:"See what’s ready to schedule, who’s on the road, and what’s waiting for payment.",
   accent:"#27645b", focus:["request","job","invoice"],

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { Moon,Sun } from "lucide-react";
@@ -33,6 +33,8 @@ export function Workspace() {
   const [search,setSearch] = useState("");
   const [filter,setFilter] = useState("");
   const [nav,setNav] = useState(false);
+  const navTrigger=useRef<HTMLButtonElement>(null);
+  const sidebar=useRef<HTMLElement>(null);
   const [error,setError] = useState("");
   const [editing,setEditing] = useState<Editing|null>(null);
   const [showOlder,setShowOlder] = useState(false);
@@ -57,13 +59,45 @@ export function Workspace() {
     return () => { active = false; };
   },[router]);
 
+  useEffect(()=>{
+    if(!nav)return;
+    const panel=sidebar.current;
+    const overflow=document.body.style.overflow;
+    document.body.style.overflow="hidden";
+    panel?.querySelector<HTMLElement>(".sidebar-close")?.focus();
+    const keydown=(event:KeyboardEvent)=>{
+      if(event.key==="Escape"){
+        event.preventDefault();setNav(false);requestAnimationFrame(()=>navTrigger.current?.focus());return;
+      }
+      if(event.key!=="Tab"||!panel)return;
+      const focusable=[...panel.querySelectorAll<HTMLElement>("a[href],button:not([disabled]),[tabindex='0']")]
+        .filter(element=>element.getClientRects().length>0);
+      const first=focusable[0],last=focusable.at(-1);
+      if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus();}
+      else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus();}
+    };
+    const media=window.matchMedia("(max-width: 760px)");
+    const resize=()=>{if(!media.matches)setNav(false);};
+    document.addEventListener("keydown",keydown);
+    media.addEventListener("change",resize);
+    return ()=>{
+      document.body.style.overflow=overflow;
+      document.removeEventListener("keydown",keydown);
+      media.removeEventListener("change",resize);
+    };
+  },[nav]);
+
+  function closeNavigation(){
+    setNav(false);requestAnimationFrame(()=>navTrigger.current?.focus());
+  }
+
   async function refresh() {
     const next = await requestJson<WorkspaceData>("workspace");
     setData(next);
     return next;
   }
   function navigate(screen:string) {
-    setScreen(screen);setSearch("");setFilter("");setLimit(35);setShowOlder(false);setNav(false);setUpdate("");
+    setScreen(screen);setSearch("");setFilter("");setLimit(35);setShowOlder(false);if(nav)closeNavigation();setUpdate("");
   }
   function open(record:AppRecord) {
     setEditing({key:record.id,kind:record.kind,record});
@@ -128,12 +162,13 @@ export function Workspace() {
   }
 
   return <div className="workspace-shell" data-theme={dark?"dark":"light"}>
-    {nav ? <button type="button" className="nav-shade" onClick={() => setNav(false)} aria-label="Close menu"/>:null}
-    <aside className={"sidebar"+(nav?" open":"")}>
-      <Link className="side-product" href="/">
+    {nav?<button type="button" className="nav-shade" onClick={closeNavigation} aria-label="Close menu" tabIndex={-1}/>:null}
+    <aside id="workspace-sidebar" ref={sidebar} className={"sidebar"+(nav?" open":"")}
+      role={nav?"dialog":undefined} aria-modal={nav||undefined} aria-label={nav?"Workspace navigation menu":undefined}>
+      <div className="sidebar-heading"><Link className="side-product" href="/">
         <Image src="/cyber-genie.png" width={38} height={38} alt=""/>
         <span><strong>{app.title}</strong><small>Cyber Genie</small></span>
-      </Link>
+      </Link><button className="sidebar-close" type="button" aria-label="Close navigation" onClick={closeNavigation}><Glyph name="close"/></button></div>
       <nav aria-label="Workspace navigation">
         <div className="nav-group">
           <button className={screen==="overview"?"selected":""} aria-current={screen==="overview"?"page":undefined}
@@ -171,9 +206,10 @@ export function Workspace() {
         <button type="button" className="sign-out" onClick={logout}>Sign out</button>
       </div>
     </aside>
-    <div className="workspace-main">
+    <div className="workspace-main" inert={nav}>
       <header className="workspace-header">
-        <div className="breadcrumb"><button className="button icon subtle nav-trigger" aria-label="Open navigation" onClick={() => setNav(true)}>
+        <div className="breadcrumb"><button ref={navTrigger} className="button icon subtle nav-trigger" aria-label="Open navigation" aria-expanded={nav}
+          aria-controls="workspace-sidebar" onClick={() => setNav(true)}>
           <Glyph name="menu"/></button><span>Workspace</span><Glyph name="chevron" size={13}/><strong>{screenName}</strong></div>
         <div className="header-actions">
           {mode === "demo" ? <span className="environment"><span/>Local demo</span> : null}

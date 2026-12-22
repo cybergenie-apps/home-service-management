@@ -767,3 +767,22 @@ test("the same workspace creation attempt opens the existing record after retry"
   expect((await second.json()).id).toBe((await first.json()).id);
   expect((await page.request.post("/api/record",{data:{...draft,title:"Conflicting create"}})).status()).toBe(409);
 });
+
+test("the demo public surface stays out of search and request modes follow the URL",async({page})=>{
+  const root=await page.request.get("/");
+  expect(root.ok()).toBeTruthy();
+  expect(await root.text()).toMatch(/name="robots" content="noindex, nofollow"/);
+  const robots=await page.request.get("/robots.txt");
+  expect(robots.ok()).toBeTruthy();
+  expect(await robots.text()).not.toMatch(/Sitemap:/);
+  const sitemap=await page.request.get("/sitemap.xml");
+  expect(await sitemap.text()).not.toContain("<loc>");
+  const request=await page.request.get("/request?mode=request");
+  expect(request.headers()["x-robots-tag"]).toMatch(/noindex/);
+  await page.goto("/request?mode=service");
+  await page.getByRole("button",{name:"Request a quote",exact:true}).click();
+  await expect(page).toHaveURL(/mode=request/);
+  await expect(page.getByRole("heading",{name:"Request a quote",exact:true})).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("heading",{name:"Request a quote",exact:true})).toBeVisible();
+});

@@ -248,3 +248,16 @@ test("SMS permission is valid only for the consented phone and provenance",async
   assert.equal(validSmsConsent({...data,phone:"+14155550111"}),false);
   assert.equal(validSmsConsent({...data,sms_consent_at:null}),false);
 });
+
+test("public search eligibility requires explicit identity, canonical HTTPS host and production context",async()=>{
+  const {publicSiteConfig}=await import("../lib/public-site");
+  const env={PUBLIC_SITE_INDEXABLE:"true",PUBLIC_BUSINESS_NAME:"Synthetic Service Company",APP_URL:"https://service.example.com"};
+  assert.equal(publicSiteConfig("service.example.com",{}).indexable,false);
+  assert.equal(publicSiteConfig("service.example.com",env).canonical,"https://service.example.com/");
+  for(const configuration of [
+    {...env,INTEGRATIONS_MODE:"demo"},{...env,VERCEL_ENV:"preview"},{...env,PUBLIC_BUSINESS_NAME:""},
+    {...env,APP_URL:"http://service.example.com"},{...env,APP_URL:"https://service.example.com/path"},
+    {...env,PUBLIC_SITE_INDEXABLE:"false"},
+  ]) assert.equal(publicSiteConfig("service.example.com",configuration).indexable,false);
+  assert.equal(publicSiteConfig("preview.example.com",env).indexable,false);
+});

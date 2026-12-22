@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { definition } from "@/lib/definition";
-import type { AppDefinition, Intake, PublicOffer } from "@/lib/model";
+import type { AppDefinition, PublicOffer } from "@/lib/model";
 import { stringValue } from "@/lib/model";
 import { ApiError, defaultValue, displayDate, Failure, FieldInput, Glyph, messageOf, Money, requestJson, sendFile } from "./ui";
 
@@ -14,10 +14,12 @@ type CatalogResponse = {
   options:{id:string;kind:string;activity:string;title:string;amount:number}[];
 };
 
-export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:string;pass?:string;defaultZone:string}) {
+export function PublicRequest({initialMode,pass,defaultZone,privacyUrl}:{initialMode?:string;pass?:string;defaultZone:string;privacyUrl?:string|null}) {
   const router = useRouter();
-  const [mode,setMode] = useState<Intake>(app.intake.find((item) => item.key === initialMode) ?? app.intake[0]);
+  const mode=app.intake.find(item=>item.key===initialMode)??app.intake[0];
   const [catalog,setCatalog] = useState<CatalogResponse|null>(null);
+  const [catalogError,setCatalogError]=useState("");
+  const [catalogAttempt,setCatalogAttempt]=useState(0);
   const [offer,setOffer] = useState("");
   const [name,setName] = useState("");
   const [email,setEmail] = useState("");
@@ -34,9 +36,9 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
   useEffect(() => {
     let current = true;
     requestJson<CatalogResponse>("public").then((value) => {if (current) setCatalog(value);})
-      .catch((error) => {if (current) setError(messageOf(error));});
+      .catch((error) => {if (current) setCatalogError(messageOf(error));});
     return () => {current = false;};
-  },[]);
+  },[catalogAttempt]);
 
   const entity = app.entities.find((item) => item.key === mode.kind)!;
   const offers = catalog?.catalog[mode.key] ?? [];
@@ -46,7 +48,7 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
     required:field.required||mode.kind==="request"&&(field.key==="address"||mode.key==="request"&&field.key==="notes")}));
   function newAttempt() {
     requestId.current=null;
-    sessionStorage.removeItem("home-service:intake-attempt");
+    try{sessionStorage.removeItem("home-service:intake-attempt");}catch{}
     setConflict(false);
   }
   const optionChoices = (kind:string) => (catalog?.options ?? []).filter((item) => item.kind === kind && item.activity === selected?.detail.activity)
@@ -55,15 +57,17 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
   async function submit(event:FormEvent) {
     event.preventDefault();
     setError("");setBusy(true);
-    requestId.current??=sessionStorage.getItem("home-service:intake-attempt")??crypto.randomUUID();
-    sessionStorage.setItem("home-service:intake-attempt",requestId.current);
+    try{
+      requestId.current??=sessionStorage.getItem("home-service:intake-attempt")??crypto.randomUUID();
+      sessionStorage.setItem("home-service:intake-attempt",requestId.current);
+    }catch{requestId.current??=crypto.randomUUID();}
     const withDefaults = Object.fromEntries(fields.map((field) => [field.key,data[field.key] ?? defaultValue(field)]));
     try {
       const result = await requestJson<{portal:string}>("intake",{
-        requestId:requestId.current,mode:mode.key,offer:offer || undefined,name,email,phone,smsConsent:consent,
+        requestId:requestId.current,mode:mode.key,offer:mode.catalog?offer||undefined:undefined,name,email,phone,smsConsent:consent,
         data:withDefaults,waitlist,passToken:mode.pass ? pass : undefined,
       });
-      newAttempt();
+      setSavedLink(result.portal);newAttempt();
       if (file) {
         try { await sendFile(file,{token:result.portal.split("/").at(-1)}); }
         catch {
@@ -85,9 +89,11 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
       <h1>{mode.label}</h1>
       <p>{mode.description}</p>
       {app.intake.length > 1 ? <div className="tab-list" aria-label="Choose a request type">
-        {app.intake.map((item) => <button type="button" key={item.key} aria-pressed={mode.key === item.key}
-          className={mode.key === item.key ? "selected" : ""} onClick={() => {
-            setMode(item);setOffer("");setData({});setSavedLink("");setError("");newAttempt();
+        {app.intake.map(item=><button type="button" key={item.key} aria-pressed={mode.key===item.key}
+          className={mode.key===item.key?"selected":""} disabled={busy} onClick={()=>{
+            if(mode.key===item.key)return;
+            setOffer("");setData({});setSavedLink("");setError("");newAttempt();
+            router.push("/request?mode="+item.key,{scroll:false});
           }}>{item.label}</button>)}
       </div> : null}
       {pass && mode.pass ? <p className="notice">A membership or class pass is linked. Use the email on that pass.</p> : null}
@@ -98,7 +104,9 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
     <form className="panel request-form" onSubmit={submit}>
       {mode.catalog ? <fieldset className="catalog-group">
         <legend>{mode.catalogLabel}</legend>
-        {!catalog ? <p className="muted">Loading availability…</p> : null}
+        {!catalog&&!catalogError?<p className="muted" role="status">Loading availability…</p>:null}
+        {catalogError?<><Failure>{"Service options could not be loaded. "+catalogError}</Failure>
+          <button type="button" className="button subtle" onClick={()=>{setCatalogError("");setCatalogAttempt(attempt=>attempt+1);}}>Retry service list</button></>:null}
         {catalog && !offers.length ? <p className="empty-inline">There are no public options available right now.</p> : null}
         {offers.map((item) => <label key={item.id} className={"offer"+(offer === item.id ? " chosen" : "")}>
           <input type="radio" name="offer" value={item.id} checked={offer === item.id} required
@@ -106,7 +114,7 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
           <span><strong>{item.title}</strong>
             {item.starts_at ? <small>{displayDate(item.starts_at,stringValue(item.detail.timezone))}</small> : null}
             {item.description ? <small>{item.description}</small> : null}</span>
-          {item.amount_cents ? <span className="offer-price">{Money(item.amount_cents)}</span>:null}
+          {item.amount_cents>0 ? <span className="offer-price">From {Money(item.amount_cents)}</span>:null}
         </label>)}
       </fieldset>:null}
       <div className="subhead"><h2>Contact details</h2></div>
@@ -119,6 +127,7 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
         </label>
       </div>
       {fields.length ? <div className="subhead"><h2>Request details</h2></div> : null}
+      {mode.key==="service"?<p className="muted">Optional visit window. Enter both times or leave both blank. The team will confirm the appointment.</p>:null}
       <div className="form-grid">
         {fields.map((field) => <FieldInput key={field.key} field={field} timezone={timezone}
           choices={field.key === "tier"||field.key === "addons" ? optionChoices(field.target ?? "") : undefined}
@@ -130,8 +139,9 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
           <small id="ticket-photo-help">Use a photo smaller than 4 MB.</small></label> : null}
       </div>
       {fields.some((field) => field.type === "datetime") ? <p className="muted">Times shown in {timezone.replaceAll("_"," ")}.</p> : null}
+      {privacyUrl?<p className="muted"><a href={privacyUrl} target="_blank" rel="noopener noreferrer">Privacy notice</a></p>:null}
       <div className="actions">
-        <button className="button primary" type="submit" disabled={busy || conflict || !!savedLink || !!mode.catalog && !selected}>
+        <button className="button primary" type="submit" disabled={busy || conflict || !!savedLink || !!mode.catalog && (!selected||!!catalogError)}>
           {busy ? "Saving…" : mode.button}<Glyph name="right" size={17}/>
         </button>
       </div>

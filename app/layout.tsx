@@ -9,6 +9,7 @@ export const metadata:Metadata = {
   title:definition.title + " | Cyber Genie",
   description:definition.summary,
   icons:{icon:"/cyber-genie.png"},
+  robots:{index:false,follow:false},
 };
 
 export default function RootLayout({children}:Readonly<{children:React.ReactNode}>) {

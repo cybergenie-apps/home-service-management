@@ -100,3 +100,9 @@ Managers can use **Reconcile checkout** for an outstanding checkout. The app che
 ### Upgrading SMS permission
 
 Previously recorded SMS flags without number-specific evidence require review. Confirm the mobile number and permission before recording a fresh opt-in. When a number changes, save it and then confirm permission for the new number. The manager’s Overview shows unassigned text replies that require verification before attaching them to a record. Carrier opt-out status continues to apply.
+
+### Public website indexing and identity
+
+The public request, sign-in, workspace, customer and issued-document routes have noindex controls. The default installation excludes its home page from indexing as well. To opt in on a verified public production installation, configure the actual business name in `PUBLIC_BUSINESS_NAME`, set `APP_URL` to the canonical HTTPS origin, and set `PUBLIC_SITE_INDEXABLE=true`. Optional HTTPS links in `PUBLIC_PRIVACY_URL` and `PUBLIC_CONTACT_URL` should point to the operator’s approved information.
+
+The opted-in home page publishes the site's name and canonical URL, a sitemap entry and a summary of the services already marked public. Preview and demo installations exclude the home page. Review the site and service information before enabling indexing.
