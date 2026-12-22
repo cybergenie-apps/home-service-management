@@ -734,3 +734,20 @@ testWithGuest("estimate review is versioned and customer links follow authorizat
   expect((await guest.request.get("/api/portal?token="+token)).status()).toBe(404);
   expect((await guest.request.get("/api/portal?token="+await share())).status()).toBe(200);
 });
+
+test("public quote retries and guest messages are bounded by their operation identity",async({page})=>{
+  const input={requestId:randomUUID(),mode:"request",name:"Synthetic quote retry",email:uniqueEmail("retry"),
+    data:{address:"10 Demo Lane",notes:"Synthetic inspection"}};
+  const firstRequest=await page.request.post("/api/intake",{data:input});
+  expect(firstRequest.status(),await firstRequest.text()).toBe(201);
+  const initial=await firstRequest.json();
+  const retry=await page.request.post("/api/intake",{data:input});
+  expect(retry.status(),await retry.text()).toBe(200);
+  expect((await retry.json()).id).toBe(initial.id);
+  expect((await page.request.post("/api/intake",{data:{...input,data:{...input.data,notes:"Changed intent"}}})).status()).toBe(409);
+  expect((await page.request.post("/api/intake",{data:{...input,requestId:randomUUID(),data:{address:" ",notes:"Missing address"}}})).status()).toBe(400);
+  const token=initial.portal.split("/").at(-1);
+  const message={token,command:"message",text:"Synthetic update",request:randomUUID()};
+  for(let i=0;i<2;i++)expect((await page.request.post("/api/portal",{data:message})).ok()).toBeTruthy();
+  expect((await page.request.post("/api/portal",{data:{...message,text:"Conflicting update"}})).status()).toBe(409);
+});

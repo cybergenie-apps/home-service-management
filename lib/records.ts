@@ -6,7 +6,7 @@ import { admin, first, must, type AdminClient } from "./database";
 import { checkedSteps, checklistTitles } from "./service-checklist";
 import type { AppDefinition, AppRecord, Entity, FieldValue, Profile, RecordData, RecordDraft } from "./model";
 import { allowedStates, canView, closedStates, isOperator, numberValue, stringValue, valueArray } from "./model";
-import { AppError, assertZone, fieldToDraft, normalizeDraft, parse, totalAmount, uuid } from "./validation";
+import { AppError, assertZone, e164, fieldToDraft, normalizeDraft, parse, totalAmount, uuid } from "./validation";
 
 export const definition: AppDefinition = appDefinition;
 const entities = new Map(definition.entities.map((entity) => [entity.key, entity]));
@@ -176,6 +176,11 @@ export async function prepareRecord(
   }
   const zone = await timezoneFor(db,entity,input,previous);
   const data = normalizeDraft(entity,input,zone,previous);
+  if(entity.key==="customer"&&data.sms_consent===true&&previous?.data.sms_consent!==true) {
+    if(!e164(stringValue(data.phone))) throw new AppError("Enter a valid mobile number before recording SMS permission.");
+    data.sms_consent_source=profile?"operator":"local-fixture";
+    data.sms_consent_subject=profile?.id??"local-demo";
+  }
   if(entity.key==="status_label") {
     if(!entityFor(stringValue(data.target)).states.includes(stringValue(data.stage)))
       throw new AppError("Enter a supported workflow status key.");

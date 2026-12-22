@@ -47,7 +47,7 @@ test("Twilio STOP blocks SMS and verified START preserves the app consent requir
     expect(result.headers()["content-type"]).toContain("text/xml");
     expect(await result.text()).toContain("<Response/>");
   };
-  const contactConsent = (consent: boolean) => ({ phone, sms_consent: consent });
+  const contactConsent = (consent: boolean) => ({phone,sms_consent:consent,sms_consent_source:"operator",sms_consent_subject:fixture.ownerEmail});
 
   try {
     must(await db.from("app_records").insert({ id:customerId,kind:"customer",title:"SMS consent test contact",
@@ -81,6 +81,7 @@ test("Twilio STOP blocks SMS and verified START preserves the app consent requir
     const pendingText = first(must(await db.from("app_messages").select("status").eq("record_id",recordId).single()));
     expect(pendingText.status).toBe("suppressed");
   } finally {
+    must(await db.from("app_sms_inbox").delete().eq("phone",phone));
     must(await db.from("app_messages").delete().eq("record_id",recordId));
     must(await db.from("app_records").delete().eq("id",recordId));
     must(await db.from("app_records").delete().eq("id",customerId));
@@ -91,31 +92,50 @@ test("Twilio STOP blocks SMS and verified START preserves the app consent requir
 
 test("signed Twilio callbacks settle delivery once and attach replies to the record", async ({ page }) => {
   const db = demoDatabase();
-  const recordId = fixture.ids.primary ?? fixture.ids.otherRecord ?? fixture.ids.offer;
   const recipient = "+14155550113";
   const line = process.env.TWILIO_PHONE_NUMBER!;
+  const customer=first(must(await db.from("app_records").insert({kind:"customer",title:"Synthetic SMS recipient",status:"active",
+    data:{phone:recipient}}).select("*").single()));
+  const item=first(must(await db.from("app_records").insert({kind:"request",title:"Synthetic SMS request",status:"new",
+    customer_id:customer.id}).select("*").single()));
+  const recordId=item.id;
   const job = first(must(await db.from("app_messages").insert({
-    record_id: recordId, channel: "sms", recipient, subject: "Synthetic outbound SMS",
-    body: "Test only.", status: "unconfirmed",
+    record_id: recordId, channel: "sms", recipient, subject: "Synthetic outbound SMS",body:"Test only.",status:"unconfirmed",
+    recipient_customer_id:customer.id,record_generation:item.access_generation,contact_generation:customer.access_generation,
+    submitted_at:new Date().toISOString(),
   }).select("id").single()));
-  const deliverySid = newSid("SM");
-  const path = "/api/webhooks/twilio/status?job=" + job.id;
-  const fields = { MessageSid: deliverySid, From: line, To: recipient };
-  const delivered = await postTwilio(page, path, { ...fields, MessageStatus: "delivered" });
-  expect(delivered.status(), await delivered.text()).toBe(204);
-  const oldStatus = await postTwilio(page, path, { ...fields, MessageStatus: "sent" });
-  expect(oldStatus.status(), await oldStatus.text()).toBe(204);
-  const stored = must(await db.from("app_messages").select("provider_id,status").eq("id", job.id).single());
-  expect(stored).toEqual({ provider_id: deliverySid, status: "delivered" });
+  let shared:string|undefined;
+  try {
+    const deliverySid = newSid("SM");
+    const path = "/api/webhooks/twilio/status?job=" + job.id;
+    const fields = { MessageSid: deliverySid, From: line, To: recipient };
+    const delivered = await postTwilio(page, path, { ...fields, MessageStatus: "delivered" });
+    expect(delivered.status(), await delivered.text()).toBe(204);
+    const oldStatus = await postTwilio(page, path, { ...fields, MessageStatus: "sent" });
+    expect(oldStatus.status(), await oldStatus.text()).toBe(204);
+    const stored = must(await db.from("app_messages").select("provider_id,status").eq("id", job.id).single());
+    expect(stored).toEqual({ provider_id: deliverySid, status: "delivered" });
 
-  const inbound = { MessageSid: newSid("SM"), From: recipient, To: line, Body: "Thanks for the update." };
-  for (let retry = 0; retry < 2; retry++) {
-    const reply = await postTwilio(page, "/api/webhooks/twilio/sms", inbound);
-    expect(reply.ok(), await reply.text()).toBeTruthy();
+    const inbound = { MessageSid: newSid("SM"), From: recipient, To: line, Body: "Thanks for the update." };
+    for (let retry = 0; retry < 2; retry++) {
+      const reply = await postTwilio(page, "/api/webhooks/twilio/sms", inbound);
+      expect(reply.ok(), await reply.text()).toBeTruthy();
+    }
+    const received = must(await db.from("app_messages").select("record_id,status,body")
+      .eq("dedup_key", "twilio:" + inbound.MessageSid).single());
+    expect(received).toEqual({ record_id: recordId, status: "received", body: inbound.Body });
+    shared=first(must(await db.from("app_records").insert({kind:"customer",title:"Another synthetic customer",status:"active",
+      data:{phone:recipient}}).select("id").single())).id;
+    const ambiguous={...inbound,MessageSid:newSid("SM"),Body:"Synthetic shared phone reply"};
+    expect((await postTwilio(page,"/api/webhooks/twilio/sms",ambiguous)).ok()).toBeTruthy();
+    expect(must(await db.from("app_messages").select("id").eq("dedup_key","twilio:"+ambiguous.MessageSid))).toEqual([]);
+    expect(first(must(await db.from("app_sms_inbox").select("record_id").eq("provider_sid",ambiguous.MessageSid).single())).record_id).toBeNull();
+  } finally {
+    must(await db.from("app_sms_inbox").delete().eq("phone",recipient));
+    must(await db.from("app_messages").delete().eq("record_id",recordId));
+    must(await db.from("app_records").delete().eq("id",recordId));
+    must(await db.from("app_records").delete().in("id",shared?[customer.id,shared]:[customer.id]));
   }
-  const received = must(await db.from("app_messages").select("record_id,status,body")
-    .eq("dedup_key", "twilio:" + inbound.MessageSid).single());
-  expect(received).toEqual({ record_id: recordId, status: "received", body: inbound.Body });
 });
 
 test("Twilio voice validates the request and forwards to the configured number", async ({ page }) => {

@@ -35,7 +35,7 @@ export const intakeSchema = z.object({
   smsConsent: z.boolean().default(false),
   waitlist: z.boolean().default(false),
   passToken: z.string().max(150).optional(),
-});
+}).strict();
 export type IntakeInput = z.infer<typeof intakeSchema>;
 
 const datePattern = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -148,6 +148,7 @@ function inputForField(field: Field, value: unknown, zone: string) {
     }
   }
   const str = parse(z.string().trim().max(field.type === "textarea" ? 6000 : 300),value);
+  if(field.required&&!str) throw new AppError(field.label+" is required.");
   if (field.type === "datetime") return toInstant(str,zone);
   if (field.type === "date") return validDate(str,field.label);
   if (field.type === "email") return parse(z.email("Enter a valid email."),str.toLowerCase());
@@ -199,4 +200,10 @@ export function e164(input: string) {
   if ((digits.length === 11 && digits.startsWith("1")) ||
     (input.trim().startsWith("+") && digits.length >= 8 && digits.length <= 15)) return "+" + digits;
   return "";
+}
+
+export function validSmsConsent(data:RecordData) {
+  const phone=e164(typeof data.phone==="string"?data.phone:"");
+  return !!phone&&data.sms_consent===true&&data.sms_consent_phone===phone&&
+    typeof data.sms_consent_at==="string"&&!!data.sms_consent_source&&!!data.sms_consent_subject;
 }

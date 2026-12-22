@@ -54,6 +54,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
   const [billingAction,setBillingAction] = useState<"pause"|"resume"|"cancel"|null>(null);
   const [refundAmount,setRefundAmount] = useState("");
   const refundRequest=useRef("");
+  const messageRequest=useRef<string|null>(null);
   const [recoverCheckout,setRecoverCheckout]=useState("");
   const [checkoutSession,setCheckoutSession]=useState("");
   const operator = isOperator(profile);
@@ -123,9 +124,10 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
     const form = new FormData(event.currentTarget);
     const due = stringValue(form.get("due"));
     await run(async () => {
-      await requestJson("message",{id,channel:form.get("channel"),subject:form.get("subject"),body:form.get("body"),
-        due:due ? new Date(due).toISOString() : undefined,link:form.get("link")==="on"});
-      await updateDetails();setNotice("Message queued.");
+      const result=await requestJson<{status:string}>("message",{id,channel:form.get("channel"),subject:form.get("subject"),body:form.get("body"),
+        due:due ? new Date(due).toISOString() : undefined,link:form.get("link")==="on",request:messageRequest.current??=crypto.randomUUID()});
+      messageRequest.current=null;
+      await updateDetails();setNotice(result.status==="already_queued"?"This message already exists.":"Message queued.");
     });
   }
   async function upload(files:File[]) {
@@ -223,7 +225,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
               {orderedStatuses(choices,statusLabels).map((item)=><option value={item} key={item}>{statusLabels.get(item)?.label||labelFor(item)}</option>)}</select></label>
             {entity.fields.filter((field)=>operator || (profile.role==="technician" ? ["completion","notes"] : ["starts_at","ends_at","resolution"]).includes(field.key)).map((field)=><FieldInput key={field.key}
               field={field} timezone={timeZone} value={data[field.key]} records={records} people={people}
-              change={(value)=>setData((before)=>({...before,[field.key]:value}))}/>)}
+              change={(value)=>setData((before)=>({...before,[field.key]:value,...(entity.key==="customer"&&field.key==="phone"?{sms_consent:false}:{})}))}/>)}
             {operator && priced.length && entity.fields.some((field)=>field.key==="line_items") ? <div className="field wide">
               <label htmlFor="price-book-select">Use the price book</label>
               <div className="actions"><select id="price-book-select" value={priceItem} onChange={(event)=>setPriceItem(event.target.value)}>

@@ -233,3 +233,18 @@ test("estimate expiry follows the local calendar day",async()=>{
   assert.equal((await portalView(db,row,new Date("2026-12-23T07:59:00Z"))).canAccept,true);
   assert.equal((await portalView(db,row,new Date("2026-12-23T08:00:00Z"))).canAccept,false);
 });
+
+test("quote intake rejects private fields and blank required details before elevated access",async()=>{
+  const base={requestId:randomUUID(),mode:"request",name:"Synthetic",email:"synthetic@example.test",phone:"",smsConsent:false,waitlist:false};
+  await assert.rejects(submitIntake({...base,data:{address:" ",notes:"Repair"}}),{status:400});
+  await assert.rejects(submitIntake({...base,data:{address:"Synthetic address",notes:" ",customer:randomUUID()}}),{status:400});
+});
+
+test("SMS permission is valid only for the consented phone and provenance",async()=>{
+  const {validSmsConsent}=await import("../lib/validation");
+  const data={phone:"+14155550110",sms_consent:true,sms_consent_phone:"+14155550110",
+    sms_consent_at:"2026-12-22T00:00:00Z",sms_consent_source:"operator",sms_consent_subject:"Synthetic"};
+  assert.equal(validSmsConsent(data),true);
+  assert.equal(validSmsConsent({...data,phone:"+14155550111"}),false);
+  assert.equal(validSmsConsent({...data,sms_consent_at:null}),false);
+});

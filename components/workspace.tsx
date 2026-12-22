@@ -12,6 +12,7 @@ import { fieldToDraft } from "@/lib/validation";
 import { ApiError, displayDate, Failure, Glyph, messageOf, Money, requestJson, Status } from "./ui";
 import { WorkHours } from "./work-hours";
 import { customStatus,orderedStatuses } from "@/lib/custom-fields";
+import { SmsReview } from "./sms-review";
 import { TodayBoard } from "./today-board";
 import { BusinessReport } from "./business-report";
 import { RecordEditor } from "./record-editor";
@@ -186,6 +187,7 @@ export function Workspace() {
           <button className="icon plain" aria-label="Dismiss status" onClick={() => setUpdate("")}><Glyph name="close" size={14}/></button></div>:null}
         {screen==="overview" ? <Dashboard profile={profile} records={records} zone={zone} onOpen={open} onNavigate={navigate}
           onAdd={() => begin(app.focus[0])}/>:null}
+        {screen==="overview"&&["owner","manager"].includes(profile.role)?<SmsReview records={records}/>:null}
         {screen==="dispatch" && operator ? <DispatchBoard records={records} zone={zone} onOpen={open} reload={refresh}/>:null}
         {screen==="search" && operator?<WorkspaceSearch onOpen={open}/>:null}
         {screen==="calendar" ? <Calendar records={records} zone={zone} onOpen={open}/>:null}

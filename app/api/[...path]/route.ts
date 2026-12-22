@@ -11,7 +11,7 @@ import { offlinePayment, reverseOfflinePayment } from "@/lib/offline-payments";
 import { admin, appOrigin, integrationsMode, must } from "@/lib/database";
 import { actor, appResponse, authClient, jsonBody, route, sameOrigin } from "@/lib/http";
 import { portalAction, portalRecord, portalView, publicCatalog, submitIntake } from "@/lib/intake";
-import { handleTwilioSms, handleTwilioStatus, processMessages, queueMaintenanceAlert, queueMessage, queueUpdate } from "@/lib/messages";
+import { handleTwilioSms, handleTwilioStatus, listSmsReview, resolveSmsReply, processMessages, queueMaintenanceAlert, queueMessage, queueUpdate } from "@/lib/messages";
 import { handleTwilioVoice } from "@/lib/twilio";
 import { paymentPurposes, type Profile } from "@/lib/model";
 import { exportRecords, fileDownload, importRecords, inviteTeam, processScheduledRecords, publishUpdates,
@@ -44,6 +44,7 @@ async function handleGet(request:Request, path:string[]) {
     case "business-report": return appResponse(await businessReport(await actor(),url.searchParams));
     case "documents/snapshot":
       return appResponse(await readDocumentSnapshot(await actor(),parse(uuid,url.searchParams.get("id")),parse(uuid,url.searchParams.get("message"))));
+    case "sms/review": return appResponse(await listSmsReview(await actor()));
     case "invoice/credit": return appResponse(await listHomeCredits(await actor(),parse(uuid,url.searchParams.get("id"))));
     case "public":
       return appResponse(await publicCatalog());
@@ -143,19 +144,18 @@ async function handlePost(request:Request, path:string[]) {
   if (action === "auth") return doAuth(input);
   if (action === "intake") {
     const data = parse(intakeSchema,input);
-    const saved = await submitIntake(data);
-    const row = await recordById(admin(),saved.id);
-    const notices = await Promise.allSettled([queueUpdate(row,"public-intake"),queueMaintenanceAlert(row)]);
+    const {row,created,...saved} = await submitIntake(data);
+    const notices = await Promise.allSettled([queueUpdate(row,"public-intake","intake:"+data.requestId),queueMaintenanceAlert(row)]);
     if (notices.some((result)=>result.status==="rejected")) console.warn("Could not queue a public intake notification");
-    return appResponse(saved,201);
+    return appResponse(saved,created?201:200);
   }
   if (action === "portal") {
     const body = parse(z.object({token,command:z.enum(["accept","cancel","waiver","message"]),
-      text:z.string().trim().max(1500).default(""),version:z.number().int().positive().optional(),agreement:z.boolean().optional()}),input);
+      text:z.string().trim().max(1500).default(""),version:z.number().int().positive().optional(),agreement:z.boolean().optional(),request:uuid.optional()}),input);
     if (["accept","waiver"].includes(body.command) && (body.text.length < 2 || body.text.length > 120)) {
       throw new AppError("Enter your full name to sign.");
     }
-    return appResponse(await portalAction(body.token,body.command,body.text,body.version,body.agreement));
+    return appResponse(await portalAction(body.token,body.command,body.text,body.version,body.agreement,body.request));
   }
   if (action === "payments/start") {
     const body = parse(checkoutSchema,input);
@@ -185,9 +185,9 @@ async function handlePost(request:Request, path:string[]) {
     }
     case "message": {
       const body = parse(z.object({id:uuid,channel:z.enum(["sms","email"]),subject:z.string().trim().min(1).max(150),
-        body:z.string().trim().min(1).max(3200),link:z.boolean().default(true),due:z.iso.datetime({offset:true}).optional()}),input);
+        body:z.string().trim().min(1).max(3200),link:z.boolean().default(true),due:z.iso.datetime({offset:true}).optional(),request:uuid.optional()}),input);
       const row = await recordById(admin(),body.id);
-      return appResponse(await queueMessage(row,body,profile),201);
+      return appResponse(await queueMessage(row,{...body,dedup:body.request?"manual:"+profile.id+":"+body.request:undefined},profile),201);
     }
     case "team": {
       const body = parse(z.object({name:z.string().trim().min(1).max(120),email:z.email(),
@@ -217,6 +217,10 @@ async function handlePost(request:Request, path:string[]) {
       return appResponse(must(await admin().rpc("app_operator_search",{
         p_actor:profile.id,p_term:body.query,p_kinds:["customer", "site", "job", "invoice", "estimate", "project", "equipment"],
       })));
+    }
+    case "sms/review": {
+      const body=parse(z.object({sid:z.string().max(40),record:uuid}),input);
+      return appResponse(await resolveSmsReply(profile,body.sid,body.record));
     }
     case "invoice/credit": return appResponse(await changeHomeCredit(profile,input));
     case "payments/offline": return appResponse(await offlinePayment(input,profile),201);

@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { definition } from "@/lib/definition";
 import type { AppDefinition, Intake, PublicOffer } from "@/lib/model";
 import { stringValue } from "@/lib/model";
-import { defaultValue, displayDate, Failure, FieldInput, Glyph, messageOf, Money, requestJson, sendFile } from "./ui";
+import { ApiError, defaultValue, displayDate, Failure, FieldInput, Glyph, messageOf, Money, requestJson, sendFile } from "./ui";
 
 const app:AppDefinition = definition;
 type CatalogResponse = {
@@ -29,6 +29,7 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState("");
   const [savedLink,setSavedLink] = useState("");
+  const [conflict,setConflict]=useState(false);
   const requestId = useRef<string|null>(null);
   useEffect(() => {
     let current = true;
@@ -41,20 +42,28 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
   const offers = catalog?.catalog[mode.key] ?? [];
   const selected = offers.find((item) => item.id === offer);
   const timezone = stringValue(selected?.detail.timezone) || defaultZone;
-  const fields = entity.fields.filter((field) => mode.fields.includes(field.key));
+  const fields = entity.fields.filter(field=>mode.fields.includes(field.key)).map(field=>({...field,
+    required:field.required||mode.kind==="request"&&(field.key==="address"||mode.key==="request"&&field.key==="notes")}));
+  function newAttempt() {
+    requestId.current=null;
+    sessionStorage.removeItem("home-service:intake-attempt");
+    setConflict(false);
+  }
   const optionChoices = (kind:string) => (catalog?.options ?? []).filter((item) => item.kind === kind && item.activity === selected?.detail.activity)
     .map((item) => ({id:item.id,title:item.title+" · "+Money(item.amount)}));
 
   async function submit(event:FormEvent) {
     event.preventDefault();
     setError("");setBusy(true);
-    requestId.current ??= crypto.randomUUID();
+    requestId.current??=sessionStorage.getItem("home-service:intake-attempt")??crypto.randomUUID();
+    sessionStorage.setItem("home-service:intake-attempt",requestId.current);
     const withDefaults = Object.fromEntries(fields.map((field) => [field.key,data[field.key] ?? defaultValue(field)]));
     try {
       const result = await requestJson<{portal:string}>("intake",{
         requestId:requestId.current,mode:mode.key,offer:offer || undefined,name,email,phone,smsConsent:consent,
         data:withDefaults,waitlist,passToken:mode.pass ? pass : undefined,
       });
+      newAttempt();
       if (file) {
         try { await sendFile(file,{token:result.portal.split("/").at(-1)}); }
         catch {
@@ -63,7 +72,10 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
         }
       }
       router.push(result.portal);
-    } catch (error) { setError(messageOf(error)); }
+    } catch(error) {
+      setError(messageOf(error));
+      if(error instanceof ApiError&&(error.code==="STALE"||error.code==="NOT_FOUND"))setConflict(true);
+    }
     finally { setBusy(false); }
   }
 
@@ -75,11 +87,12 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
       {app.intake.length > 1 ? <div className="tab-list" aria-label="Choose a request type">
         {app.intake.map((item) => <button type="button" key={item.key} aria-pressed={mode.key === item.key}
           className={mode.key === item.key ? "selected" : ""} onClick={() => {
-            setMode(item);setOffer("");setData({});setSavedLink("");setError("");requestId.current=null;
+            setMode(item);setOffer("");setData({});setSavedLink("");setError("");newAttempt();
           }}>{item.label}</button>)}
       </div> : null}
       {pass && mode.pass ? <p className="notice">A membership or class pass is linked. Use the email on that pass.</p> : null}
       {error ? <Failure>{error}</Failure> : null}
+      {conflict?<button className="button subtle" type="button" onClick={()=>{newAttempt();setError("");}}>Start a new request attempt</button>:null}
       {savedLink ? <Link className="button primary" href={savedLink}>Open saved request</Link> : null}
     </div>
     <form className="panel request-form" onSubmit={submit}>
@@ -89,7 +102,7 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
         {catalog && !offers.length ? <p className="empty-inline">There are no public options available right now.</p> : null}
         {offers.map((item) => <label key={item.id} className={"offer"+(offer === item.id ? " chosen" : "")}>
           <input type="radio" name="offer" value={item.id} checked={offer === item.id} required
-            onChange={() => {setOffer(item.id);setData({});requestId.current=null;setError("");}}/>
+            onChange={() => {if(offer&&offer!==item.id)newAttempt();setOffer(item.id);setData({});setError("");}}/>
           <span><strong>{item.title}</strong>
             {item.starts_at ? <small>{displayDate(item.starts_at,stringValue(item.detail.timezone))}</small> : null}
             {item.description ? <small>{item.description}</small> : null}</span>
@@ -100,7 +113,7 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
       <div className="form-grid">
         <label className="field"><span>Name</span><input value={name} autoComplete="name" required maxLength={120} onChange={(event) => setName(event.target.value)}/></label>
         <label className="field"><span>Email</span><input value={email} type="email" autoComplete="email" required maxLength={254} onChange={(event) => setEmail(event.target.value)}/></label>
-        <label className="field"><span>Mobile number (optional)</span><input value={phone} type="tel" autoComplete="tel" maxLength={35} onChange={(event) => setPhone(event.target.value)}/></label>
+        <label className="field"><span>Mobile number (optional)</span><input value={phone} type="tel" autoComplete="tel" maxLength={35} onChange={(event) => {setPhone(event.target.value);setConsent(false);}}/></label>
         <label className="toggle-line"><input type="checkbox" checked={consent} onChange={(event) => setConsent(event.target.checked)}/>
           <span>Text me about this request<small>Message and data rates may apply. Reply STOP to opt out.</small></span>
         </label>
@@ -118,7 +131,7 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
       </div>
       {fields.some((field) => field.type === "datetime") ? <p className="muted">Times shown in {timezone.replaceAll("_"," ")}.</p> : null}
       <div className="actions">
-        <button className="button primary" type="submit" disabled={busy || !!savedLink || !!mode.catalog && !selected}>
+        <button className="button primary" type="submit" disabled={busy || conflict || !!savedLink || !!mode.catalog && !selected}>
           {busy ? "Saving…" : mode.button}<Glyph name="right" size={17}/>
         </button>
       </div>

@@ -23,7 +23,8 @@ export const time = (key: string, label: string, required = false): Field =>
 
 export const email: Field = { key: "email", label: "Email", type: "email" };
 export const phone: Field = { key: "phone", label: "Phone", type: "phone" };
-export const consent = toggle("sms_consent", "Permission to send transactional texts");
+export const consent:Field={...toggle("sms_consent","Permission to send transactional texts"),
+  hint:"If the mobile number changes, save the new number and record its permission again."};
 export const customer = ref("customer", "Customer", "customer");
 export const location = ref("location", "Location", "location");
 export const assignee: Field = { key: "assignee", label: "Assigned team member", type: "person" };

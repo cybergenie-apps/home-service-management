@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { definition } from "@/lib/definition";
 import type { AppDefinition, PaymentPurpose, PortalView } from "@/lib/model";
@@ -20,6 +20,7 @@ export function PublicPortal({token}:{token:string}) {
   const [command,setCommand] = useState<PortalCommand|null>(null);
   const [formText,setFormText] = useState("");
   const [agreement,setAgreement] = useState(false);
+  const messageRequest=useRef<string|null>(null);
   const [checkout,setCheckout] = useState<Checkout|null>(null);
   const route = "portal?token="+encodeURIComponent(token);
   useEffect(() => {
@@ -38,12 +39,19 @@ export function PublicPortal({token}:{token:string}) {
     event.preventDefault();
     setBusy(true);setError("");setNotice("");
     try {
-      const result = await requestJson<{message:string}>("portal",{token,command,text:formText,version:record?.version,agreement});
+      const messageKey="home-service:guest-message:"+record?.id;
+      if(command==="message") {
+        messageRequest.current??=sessionStorage.getItem(messageKey)??crypto.randomUUID();
+        sessionStorage.setItem(messageKey,messageRequest.current);
+      }
+      const result = await requestJson<{message:string}>("portal",{token,command,text:formText,version:record?.version,agreement,request:command==="message"?messageRequest.current:undefined});
+      if(command==="message"){messageRequest.current=null;sessionStorage.removeItem(messageKey);}
       setView(await requestJson<PortalView>(route));
       setNotice(result.message);setCommand(null);setFormText("");setAgreement(false);
     } catch(error) {
       setError(messageOf(error));
       if(error instanceof ApiError && (error.code==="STALE"||error.status===404)) {
+        if(command==="message"&&error.code==="STALE"){messageRequest.current=null;sessionStorage.removeItem("home-service:guest-message:"+record?.id);}
         setAgreement(false);setFormText("");setCommand(null);
         try {setView(await requestJson<PortalView>(route));} catch {setView(null);}
       }

@@ -49,7 +49,7 @@ The office can see new requests, estimates that need follow-up, scheduled work, 
 
 ### Request service
 
-The customer submits the service address and describes the work they need.
+The customer submits the service address and describes the work they need. A service booking requests a visit window when supplied, and the dispatch team confirms the appointment. Public requests establish a contact for that request. The office can review duplicate contact details before linking later work.
 
 ![Mobile service request form with address and work description fields](screenshots/mobile-request.png)
 
@@ -196,4 +196,4 @@ Use the appearance button in the workspace header to switch between light and da
 - **Time and inventory**. Job timers, standalone hours, audited corrections, pay-period CSV, stocked parts, issue and return movements, transactional availability checks and restricted unit costs.
 - **Billing and history**. Stable estimate and invoice numbers, configurable prefixes and document settings, issued document snapshots, expiring customer links, invoice reminders, Stripe and offline receipts, receipt reversals, overpayment credits and allocations, service and payment history with scoped access.
 - **Workspace and reporting**. Typed custom fields, configurable stage labels, archived configuration restore, photo and PDF batch attachments, search by name, site, phone digits or document number, configurable appearance, personal dashboard order, date-filtered reporting and CSV exports.
-- **Access and communication**. Private staff workspace and scoped locations and roles, invite-based Supabase email or optional Google sign-in, responsive pages, expiring customer links, activity logs, private attachments, record-level access, Resend email, consent-based two-way Twilio SMS with delivery status and STOP/START, optional forwarding to a business phone, mapped CSV previews and exports, and local provider simulation.
+- **Access and communication**. Private staff workspace and scoped locations and roles, invite-based Supabase email or optional Google sign-in, responsive pages, expiring customer links, activity logs, private attachments, record-level access, Resend email, number-specific consent for two-way Twilio SMS with delivery status and STOP/START, manager review of ambiguous replies, optional forwarding to a business phone, mapped CSV previews and exports, and local provider simulation.

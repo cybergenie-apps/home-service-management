@@ -267,3 +267,24 @@ try {
     must(await db.from("app_records").delete().eq("id",id));
   }
 }
+
+{
+  const prefix="rate-fixture:"+randomUUID();
+  const attempt=(bucket:string)=>db.rpc("app_create_intake",{p_key:randomUUID(),p_bucket:bucket,
+    p_contact:{name:"Synthetic budget",email:"budget@example.test",request_digest:"synthetic"},
+    p_row:{id:randomUUID(),kind:"request",title:"Synthetic budget",status:"new"},p_resources:[],p_quantity:1,p_credit:null,
+    p_token_hash:randomUUID(),p_token_expires:new Date(Date.now()+86400000).toISOString()});
+  const fixtureRows=(count:number,oneBucket:boolean)=>Array.from({length:count},(_,index)=>({id:randomUUID(),
+    bucket:oneBucket?prefix:prefix+":"+index,record_id:fixture.ids.request,request_digest:"synthetic"}));
+  const limited=fixtureRows(12,true);
+  try {
+    must(await db.from("app_intake").insert(limited));
+    assert.match((await attempt(prefix)).error?.message??"",/RATE_LIMIT:/);
+  } finally {must(await db.from("app_intake").delete().in("id",limited.map(row=>row.id)));}
+  const global=fixtureRows(120,false);
+  try {
+    must(await db.from("app_intake").insert(global));
+    assert.match((await attempt(prefix+":new")).error?.message??"",/RATE_LIMIT:/);
+  } finally {must(await db.from("app_intake").delete().in("id",global.map(row=>row.id)));}
+  console.log("✓ Per-contact and installation-wide intake budgets");
+}

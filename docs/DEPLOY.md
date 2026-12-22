@@ -96,3 +96,7 @@ After applying the recipient-authorization migration, previously issued live lin
 ### Reviewing payment operations after provider timeouts
 
 Managers can use **Reconcile checkout** for an outstanding checkout. The app checks the saved Stripe session or a session ID supplied by the manager, records a verified payment, or expires an unpaid open session. If provider submission may have occurred and its status is unknown, investigate it in the Stripe account before recording other receipts. **Resume refund** uses the original request identity. For older ambiguous operations outside the provider retry window, verify the original checkout or refund in Stripe. Review any invoice marked as needing reconciliation before collecting or reversing money.
+
+### Upgrading SMS permission
+
+Previously recorded SMS flags without number-specific evidence require review. Confirm the mobile number and permission before recording a fresh opt-in. When a number changes, save it and then confirm permission for the new number. The manager’s Overview shows unassigned text replies that require verification before attaching them to a record. Carrier opt-out status continues to apply.

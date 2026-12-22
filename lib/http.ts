@@ -37,8 +37,21 @@ export function appResponse<T>(data: T, status = 200) {
 }
 
 export async function jsonBody(request: Request) {
-  const text = await request.text();
-  if (text.length > 64000) throw new AppError("This request is too large.",413);
+  const limit=64000;
+  if(Number(request.headers.get("content-length"))>limit) throw new AppError("This request is too large.",413);
+  const reader=request.body?.getReader();
+  const decoder=new TextDecoder();
+  let text="",bytes=0;
+  if(reader) {
+    for(;;) {
+      const {value,done}=await reader.read();
+      if(done)break;
+      bytes+=value.byteLength;
+      if(bytes>limit){await reader.cancel();throw new AppError("This request is too large.",413);}
+      text+=decoder.decode(value,{stream:true});
+    }
+    text+=decoder.decode();
+  }
   try {
     return JSON.parse(text) as unknown;
   } catch {

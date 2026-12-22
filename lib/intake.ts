@@ -93,10 +93,30 @@ export async function submitIntake(input: IntakeInput) {
   if ((!mode.catalog && input.offer) || (mode.catalog && !input.offer)) {
     throw new AppError("Choose an available option for this request.");
   }
+  if(Object.keys(input.data).some(key=>!mode.fields.includes(key)) || input.passToken&&!mode.pass)
+    throw new AppError("This form contains an unsupported field.");
+  const data=Object.fromEntries(mode.fields.filter(key=>input.data[key]!==undefined)
+    .map(key=>[key,typeof input.data[key]==="string"?input.data[key].trim():input.data[key]]));
+  if(mode.kind==="request") {
+    if(!stringValue(data.address)) throw new AppError("Enter the service address.");
+    if(mode.key==="request"&&!stringValue(data.notes)) throw new AppError("Describe the work you need quoted.");
+    if(mode.key==="service"&&!!data.starts_at!==!!data.ends_at) throw new AppError("Enter both requested visit times or leave both blank.");
+  }
+  const phone = input.phone ? e164(input.phone) : "";
+  if (input.phone && !phone) throw new AppError("Enter a valid phone number with country code.");
+  if (input.smsConsent && !phone) throw new AppError("Enter a mobile number to receive text updates.");
   const db = admin();
   const entity = entityFor(mode.kind);
-  const data = Object.fromEntries(Object.entries(input.data).filter(([key]) => mode.fields.includes(key)));
-  const offer = input.offer ? await recordById(db,input.offer) : null;
+  const requestDigest=createHmac("sha256",linkSecret()).update(JSON.stringify([input.mode,input.offer??null,input.name,input.email,phone,
+    input.smsConsent,input.title??null,input.waitlist,input.passToken??null,data])).digest("hex");
+  const fingerprint = createHmac("sha256",linkSecret()).update(input.email).digest("hex");
+  const token = createHmac("sha256",linkSecret()).update(input.requestId + ":" + fingerprint).digest("base64url");
+  const retries=must(await db.rpc("app_intake_retry",{p_key:input.requestId,p_bucket:fingerprint,p_digest:requestDigest,p_hash:tokenHash(token)})) as AppRecord[];
+  if(retries.length) return {portal:"/portal/"+token,status:retries[0].status,id:retries[0].id,created:false,row:retries[0]};
+  const offer = input.offer ? await recordById(db,input.offer).catch(error=>{
+    if(error instanceof AppError&&error.status===404)return null;
+    throw error;
+  }) : null;
   if (mode.catalog && (!offer || !publicRow(offer,mode))) {
     throw new AppError("Choose an available option from this list.",409,"OFFER");
   }
@@ -159,18 +179,19 @@ export async function submitIntake(input: IntakeInput) {
   if (mode.kind === "pass" && offer?.amount_cents === 0) status = "active";
   const rawTitle = input.title || (offer ? (mode.title ?? entity.label) + " · " + offer.title : entity.label + " from " + input.name);
   const title = rawTitle.slice(0,180);
-  const fingerprint = createHmac("sha256",linkSecret()).update(input.email).digest("hex");
-  const token = createHmac("sha256",linkSecret()).update(input.requestId + ":" + fingerprint).digest("base64url");
-  const phone = input.phone ? e164(input.phone) : "";
-  if (input.phone && !phone) throw new AppError("Enter a valid phone number with country code.");
-  if (input.smsConsent && !phone) throw new AppError("Enter a mobile number to receive text updates.");
+
+  let created=false;
   const run = async (nextStatus: string) => {
     const prepared = await prepareRecord(db,{id:randomUUID(),kind:mode.kind,title,status:nextStatus,data});
-    return first(must(await db.rpc("app_create_intake",{
-      p_key:input.requestId,p_bucket:fingerprint,p_contact:{name:input.name,email:input.email,phone,sms_consent:input.smsConsent},
+    if(mode.key==="service"&&prepared.row.starts_at&&(!prepared.row.ends_at||prepared.row.ends_at<=prepared.row.starts_at))
+      throw new AppError("Enter the requested visit times in order.");
+    const saved=first(must(await db.rpc("app_create_intake",{
+      p_key:input.requestId,p_bucket:fingerprint,p_contact:{name:input.name,email:input.email,phone,sms_consent:input.smsConsent,request_digest:requestDigest},
       p_row:prepared.row,p_resources:prepared.resources,p_quantity:prepared.quantity,p_credit:prepared.credit,
       p_token_hash:tokenHash(token),p_token_expires:new Date(Date.now()+30*86400000).toISOString(),
     })) as AppRecord | AppRecord[]);
+    created=saved.id===prepared.row.id;
+    return saved;
   };
   let row: AppRecord;
   try {
@@ -180,7 +201,7 @@ export async function submitIntake(input: IntakeInput) {
       row = await run("waitlisted");
     } else throw error;
   }
-  return {portal:"/portal/"+token,status:row.status,id:row.id};
+  return {portal:"/portal/"+token,status:row.status,id:row.id,created,row};
 }
 
 export async function portalView(db: AdminClient, row: AppRecord, now=new Date()): Promise<PortalView> {
@@ -214,14 +235,14 @@ export async function portalView(db: AdminClient, row: AppRecord, now=new Date()
       (!row.data.valid_until || stringValue(row.data.valid_until) >= localInput(now.toISOString(),stringValue(row.data.timezone)||"America/Los_Angeles").slice(0,10)),
     canCancel:!expired && !!entity.guestCancel?.includes(row.status),
     canMessage:["reservation","ticket","event","inquiry","request","enrollment"].includes(row.kind) &&
-      !["cancelled","refunded","closed","completed","expired"].includes(row.status),
+      !["cancelled","refunded","closed","completed","expired","archived","declined"].includes(row.status),
     canWaive:row.kind === "reservation" && ["pending","confirmed"].includes(row.status) &&
       !!row.data.waiver_text && !row.data.waiver_signed && !expired,
     payments:expired ? [] : allowedPayments(entity,row).map(({purpose,label,amount}) => ({purpose,label,amount})),
   };
 }
 
-export async function portalAction(token: string, command: "accept"|"cancel"|"waiver"|"message", text: string, version?:number, agreement?:boolean) {
+export async function portalAction(token: string, command: "accept"|"cancel"|"waiver"|"message", text: string, version?:number, agreement?:boolean, request?:string) {
   const db = admin();
   const row = await portalRecord(db,token);
   const entity = entityFor(row.kind);
@@ -237,7 +258,7 @@ export async function portalAction(token: string, command: "accept"|"cancel"|"wa
         data:{reservation:row.id,customer:row.customer_id,location:row.location_id,details:text}});
       await writePrepared(db,prepared,undefined,{origin:"guest"});
     } else {
-      must(await db.rpc("app_guest_message",{p_hash:portal_hash,p_record:row.id,p_text:text}));
+      must(await db.rpc("app_guest_message",{p_hash:portal_hash,p_record:row.id,p_text:text,p_request:request??null}));
     }
     return {message:"Your message was shared."};
   }

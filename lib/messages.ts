@@ -1,12 +1,13 @@
+import { createHash } from "node:crypto";
 import { collectDocument } from "./document-snapshot";
 import { z } from "zod";
 import { admin, appOrigin, integrationsMode, must } from "./database";
 import { newToken, recipientCurrent, tokenHash } from "./intake";
 import type { AppRecord, MessageRow, Profile } from "./model";
 import { labelFor, stringValue } from "./model";
-import { assertOperator, assertReader, assertReferenceAccess, definition, recordById } from "./records";
+import { assertManager, assertOperator, assertReader, assertReferenceAccess, definition, recordById } from "./records";
 import { isTwilioMessageSid, prepareTwilioSms, readTwilioWebhook, smsBodyLimit, submitTwilioSms, twilioInboundMessageTime, twilioXml, unconfirmedSmsNote } from "./twilio";
-import { AppError, e164, parse, uuid } from "./validation";
+import { AppError, e164, parse, uuid, validSmsConsent } from "./validation";
 
 export async function queueMessage(
   row: AppRecord,
@@ -26,7 +27,7 @@ export async function queueMessage(
   const recipient = input.channel === "email" ? email : phone;
   if (!recipient) throw new AppError("This contact has no " + (input.channel === "email" ? "email." : "mobile number."));
   if (input.channel === "sms") {
-    if (contact.data.sms_consent !== true) throw new AppError("Record the customer’s SMS opt-in first.",409,"CONSENT");
+    if (!validSmsConsent(contact.data)) throw new AppError("Record the customer’s SMS opt-in first.",409,"CONSENT");
     const blocked = must(await db.from("app_sms_opt_out").select("phone").eq("phone",phone).eq("active",true).maybeSingle());
     if (blocked) throw new AppError("This number opted out of SMS.",409,"CONSENT");
   }
@@ -54,12 +55,13 @@ export async function queueMessage(
     document_snapshot:snapshot,document_token_hash:issuedToken?tokenHash(issuedToken):null,
     document_expires_at:issuedToken?expires:null,document_cc:z.email().safeParse(cc).success && cc!==recipient?cc:null,
     recipient_customer_id:contact.id,record_generation:row.access_generation,contact_generation:contact.access_generation,
-    portal_expires_at:portalToken?expires:null};
-  must(await db.rpc("app_enqueue_customer_message",{p_message:fields,p_portal_hash:portalToken?tokenHash(portalToken):null}));
-  return {status:"queued"};
+    portal_expires_at:portalToken?expires:null,request_digest:createHash("sha256").update(JSON.stringify(
+      [row.id,input.channel,input.subject,input.body,input.due??null,!!input.link])).digest("hex")};
+  const queued=must(await db.rpc("app_enqueue_customer_message",{p_message:fields,p_portal_hash:portalToken?tokenHash(portalToken):null}));
+  return {status:queued?"queued":"already_queued"};
 }
 
-export async function queueUpdate(row:AppRecord,reason:string) {
+export async function queueUpdate(row:AppRecord,reason:string,dedup?:string) {
   if (!row.customer_id) return;
   const db = admin();
   const contact = await recordById(db,row.customer_id);
@@ -73,7 +75,7 @@ export async function queueUpdate(row:AppRecord,reason:string) {
   await queueMessage(row,{
     channel:"email",subject:definition.title + " update",
     body:row.title + " is now " + labelFor(row.status).toLowerCase() + "."+arrival,link:true,
-    dedup:"status:"+row.id+":"+row.version+":"+reason,
+    dedup:dedup??"status:"+row.id+":"+row.version+":"+reason,
   });
 }
 
@@ -107,11 +109,12 @@ type Delivery = {
 async function deliver(job: MessageRow): Promise<Delivery | null> {
   const db = admin();
   if(!await recipientCurrent(db,job)) return {status:"suppressed",id:null,error:"Recipient authorization or link validity changed."};
+  const contact=await recordById(db,job.recipient_customer_id!);
+  const current=job.channel==="sms"?e164(stringValue(contact.data.phone)):stringValue(contact.data.email);
+  if(current!==job.recipient) return {status:"suppressed",id:null,error:"The contact destination changed."};
   if (job.channel === "sms") {
     const blocked = must(await db.from("app_sms_opt_out").select("phone").eq("phone",job.recipient).eq("active",true).maybeSingle());
-    const record = await recordById(db,job.record_id);
-    const contact = record.customer_id && await recordById(db,record.customer_id);
-    if (blocked || !contact || contact.data.sms_consent !== true || e164(stringValue(contact.data.phone)) !== job.recipient) {
+    if (blocked || !validSmsConsent(contact.data)) {
       return {status:"suppressed",id:null};
     }
   }
@@ -136,7 +139,7 @@ async function deliver(job: MessageRow): Promise<Delivery | null> {
   // Reserve the provider submission before sending. A network failure can leave
   // acceptance unknown, and a second submission could send a duplicate text.
   const reserved = must(await db.from("app_messages").update({
-    status: "unconfirmed", leased_at: null, last_error: unconfirmedSmsNote,
+    status: "unconfirmed", leased_at: null, last_error: unconfirmedSmsNote,submitted_at:new Date().toISOString(),
   }).eq("id", job.id).eq("status", "sending").eq("attempts", job.attempts).select("id").maybeSingle());
   if (!reserved) return null;
   return { ...await submitTwilioSms(message), expectedStatus: "unconfirmed" };
@@ -197,21 +200,8 @@ export async function handleTwilioSms(request: Request) {
     }));
   }
   if (body.trim()) {
-    const match = must(await db.from("app_messages").select("record_id")
-      .eq("channel", "sms").eq("recipient", phone).in("status", ["sent", "delivered"])
-      .order("created_at", { ascending: false }).limit(1).maybeSingle());
-    if (match) {
-      must(await db.from("app_messages").upsert({
-        record_id: match.record_id,
-        channel: "sms",
-        recipient: phone,
-        subject: optedOut ? "SMS opt-out" : optedBackIn ? "SMS re-opt-in" : "Text reply",
-        body: body.slice(0, smsBodyLimit),
-        status: "received",
-        provider_id: fields.MessageSid,
-        dedup_key: "twilio:" + fields.MessageSid,
-      }, { onConflict: "dedup_key", ignoreDuplicates: true }));
-    }
+    must(await db.rpc("app_route_sms_reply",{p_sid:fields.MessageSid,p_phone:phone,
+      p_subject:optedOut?"SMS opt-out":optedBackIn?"SMS re-opt-in":"Text reply",p_body:body.slice(0,smsBodyLimit)}));
   }
   return twilioXml("<Response/>");
 }
@@ -239,4 +229,18 @@ export async function handleTwilioStatus(request: Request) {
   if (fields.To) update = update.eq("recipient", fields.To);
   must(await update);
   return new Response(null, { status: 204 });
+}
+
+
+export async function listSmsReview(profile:Profile) {
+  assertManager(profile);
+  return must(await admin().from("app_sms_inbox").select("provider_sid,phone,subject,body,received_at")
+    .is("record_id",null).order("received_at",{ascending:false}).limit(30))??[];
+}
+
+export async function resolveSmsReply(profile:Profile,sid:string,record:string) {
+  assertManager(profile);
+  if(!isTwilioMessageSid(sid)) throw new AppError("Choose a valid reply.");
+  must(await admin().rpc("app_attach_sms_reply",{p_sid:sid,p_record:record,p_actor:profile.id}));
+  return {status:"resolved"};
 }
