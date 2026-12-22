@@ -738,6 +738,15 @@ testWithGuest("estimate review is versioned and customer links follow authorizat
   expect(changed.ok(),await changed.text()).toBeTruthy();
   expect((await guest.request.get("/api/portal?token="+token)).status()).toBe(404);
   expect((await guest.request.get("/api/portal?token="+await share())).status()).toBe(200);
+
+  const office=await create("estimate","Synthetic office-recorded estimate",{customer:customer.id,notes:"Recorded terms",amount:"25"},"sent");
+  const officeResponse=await page.request.post("/api/record",{data:{id:office.id,kind:"estimate",title:office.title,version:office.version,status:"accepted"}});
+  expect(officeResponse.ok(),await officeResponse.text()).toBeTruthy();
+  const recorded=await officeResponse.json() as AppRecord;
+  expect(recorded.data.office_accepted_by).toBe(fixture.owner);
+  expect(recorded.data.office_accepted_version).toBe(recorded.version);
+  expect(recorded.data.office_accepted_at).toBeTruthy();
+  expect(recorded.data.signed_name).toBeUndefined();
 });
 
 test("public quote retries and guest messages are bounded by their operation identity",async({page})=>{
@@ -845,13 +854,20 @@ test("a settled partial refund is recovered after the acknowledgement is lost",a
     await route.abort("failed");
   });
   await dialog(page).getByRole("button",{name:"Confirm refund",exact:true}).click();
-  await expect(dialog(page).getByRole("alert")).toBeVisible();
+  await expect(dialog(page).locator('.drawer-content > [role="alert"]')).toBeVisible();
   await page.unroute("**/api/payments/refund");
   await page.reload();
   await dialog(page).getByRole("button",{name:"Customer tools",exact:true}).click();
+  await expect(dialog(page).getByRole("button",{name:"Refund",exact:true})).toBeVisible();
+  await page.route("**/api/record?id="+invoice.id,route=>route.abort("failed"));
+  await dialog(page).getByRole("button",{name:"Refund",exact:true}).click();
+  await expect(dialog(page).locator('.drawer-content > [role="alert"]')).toBeVisible();
+  await page.unroute("**/api/record?id="+invoice.id);
   await dialog(page).getByRole("button",{name:"Refund",exact:true}).click();
   await expect(dialog(page).getByText(/The earlier refund was recorded/)).toBeVisible();
   await expect(dialog(page).getByRole("button",{name:"Confirm refund",exact:true})).toHaveCount(0);
+  await expect(dialog(page).locator(".totals").getByText("$90.00",{exact:true})).toBeVisible();
+  await expect(dialog(page).locator(".drawer-header").getByText("Open",{exact:true})).toBeVisible();
   const details=await page.request.get("/api/record?id="+invoice.id).then(response=>response.json());
   expect(details.payments.find((payment:{id:string})=>payment.id===charge.payment).refunded).toBe(1000);
 });

@@ -93,6 +93,8 @@ Keep SMS within 1,600 characters including the link and opt-out text. Twilio acc
 
 After applying the recipient-authorization migration, previously issued live links without an established recipient expire and older unsent messages require review and requeueing. Send fresh links from Customer tools after verifying the customer and destination. Previously delivered issued-document snapshots retain their recorded content and expiry. Review the outbox and the contact information before enabling live integrations.
 
+Archived estimates with recorded acceptance history retain their current terms under the new lock. Review legacy agreements against the original acceptance evidence before relying on historical terms or recording a revised estimate.
+
 ### Reviewing payment operations after provider timeouts
 
 Managers can use **Reconcile checkout** for an outstanding checkout. The app checks the saved Stripe session or a session ID supplied by the manager, records a verified payment, or expires an unpaid open session. If provider submission may have occurred and its status is unknown, investigate it in the Stripe account before recording other receipts. **Resume refund** uses the original request identity. For older ambiguous operations outside the provider retry window, verify the original checkout or refund in Stripe. Review any invoice marked as needing reconciliation before collecting or reversing money.

@@ -207,3 +207,9 @@ end
 $$;
 create trigger app_lock_estimate_terms before insert or update on public.app_records
   for each row execute function public.app_lock_estimate_terms();
+
+-- Preserve known legacy acceptance after archival without fabricating signature evidence.
+update public.app_records r set data=r.data||jsonb_build_object('accepted_terms_locked',true),version=r.version+1
+  where r.kind='estimate' and r.status='archived' and r.data->>'accepted_terms_locked' is distinct from 'true'
+    and exists(select 1 from public.app_events e where e.record_id=r.id and e.type='status_changed'
+      and e.detail->>'from'='accepted' and e.detail->>'to'='archived');

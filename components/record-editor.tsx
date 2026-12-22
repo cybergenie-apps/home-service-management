@@ -184,9 +184,11 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
         const prior=await requestJson<{attempt:{id:string;requested_amount:number|null;status:string}|null}>(
           "payments/refund-attempt?"+new URLSearchParams({id:id!,payment:item.id,request:pending.request}));
         if(prior.attempt&&["settled","failed"].includes(prior.attempt.status)){
+          setRefund("");
+          await updateDetails();await reload();
           try{sessionStorage.removeItem(storage);}catch{}
-          setRefund("");setNotice(prior.attempt.status==="settled"?"The earlier refund was recorded. Review the balance before starting a new refund.":"The earlier refund failed. Start a new refund when ready.");
-          await updateDetails();await reload();return;
+          setNotice(prior.attempt.status==="settled"?"The earlier refund was recorded. Review the balance before starting a new refund.":"The earlier refund failed. Start a new refund when ready.");
+          return;
         }
         refundRequest.current=pending.request;
         const amount=prior.attempt?prior.attempt.requested_amount:pending.amount;
@@ -235,6 +237,8 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
     });
   }
   const priced = records.filter((row)=>row.kind==="price_item"&&row.status==="active");
+  const billingRecord = record ? records.find(row=>row.id===record.id)??record : undefined;
+  const displayRecord = tab==="customer" ? billingRecord : record;
   const subscribed = detail?.payments.some((item)=>item.period && item.provider_subscription && item.status==="paid");
   const canRestore=record?.status==="archived"&&recoverableConfiguration.has(entity.key);
   const manager=profile.role==="owner"||profile.role==="manager";
@@ -252,7 +256,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
   return <dialog className="record-dialog" ref={dialog} aria-labelledby="record-heading" onCancel={(event)=>{event.preventDefault();onClose();}}>
     <div className="drawer-header">
       <div><p className="eyebrow">{entity.label}{record?.data.document_number ? " · "+String(record.data.document_number):""}</p><h2 id="record-heading">{record?.title ?? "New "+entity.label.toLowerCase()}</h2></div>
-      {record ? <Status value={record.status} label={statusLabels.get(record.status)?.label} tone={statusLabels.get(record.status)?.tone}/>:null}
+      {displayRecord ? <Status value={displayRecord.status} label={statusLabels.get(displayRecord.status)?.label} tone={statusLabels.get(displayRecord.status)?.tone}/>:null}
       <button className="button icon subtle" type="button" aria-label="Close record" onClick={onClose}><Glyph name="close"/></button>
     </div>
     <div className="drawer-tabs tab-list">
@@ -361,26 +365,26 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
           {uploadProgress?<p aria-live="polite" className="muted">{uploadProgress}</p>:null}
         </section>:null}
       </>:null}
-      {tab==="customer" && record && operator ? <>
-        {record.kind==="invoice" && record.customer_id && ["owner","manager"].includes(profile.role)?
-          <HomeCredit record={record} actor={profile.id} onSave={onSave}/>:null}
+      {tab==="customer" && record && billingRecord && operator ? <>
+        {billingRecord.kind==="invoice" && billingRecord.customer_id && ["owner","manager"].includes(profile.role)?
+          <HomeCredit record={billingRecord} actor={profile.id} onSave={onSave}/>:null}
         <section><h3>Customer link</h3><p>Share a link to this item, its status, and any available approvals or payments.</p>
           <div className="actions"><button className="button primary" disabled={busy} onClick={makeShare}><Glyph name="right" size={16}/> Create customer link</button>
             {share ? <Link className="button subtle" href={share} target="_blank">Open customer link</Link>:null}</div>
           {share ? <input aria-label="Customer link" className="share-url" readOnly value={share}/>:null}
         </section>
-        {["owner","manager"].includes(profile.role) && ["invoice","sale","pass","reservation"].includes(record.kind) &&
-          ((record.kind !== "pass" || record.data.period === "once") || detail?.payments.some(payment => payment.tender && payment.tender !== "stripe"))
-          ? <OfflineReceipts record={record} payments={detail?.payments ?? []} zone={timeZone}
-              canCollect={allowedPayments(entity,record).length > 0 && (record.kind !== "pass" || record.data.period === "once")}
+        {["owner","manager"].includes(profile.role) && ["invoice","sale","pass","reservation"].includes(billingRecord.kind) &&
+          ((billingRecord.kind !== "pass" || billingRecord.data.period === "once") || detail?.payments.some(payment => payment.tender && payment.tender !== "stripe"))
+          ? <OfflineReceipts record={billingRecord} payments={detail?.payments ?? []} zone={timeZone}
+              canCollect={allowedPayments(entity,billingRecord).length > 0 && (billingRecord.kind !== "pass" || billingRecord.data.period === "once")}
               onSaved={async updated => { await updateDetails(); await onSave(updated); }}/> : null}
         {entity.payments?.length ? <section className="pad-divider">
           <h3>Payments</h3>
-          <div className="totals"><div><span>Total</span><strong>{Money(record.amount_cents)}</strong></div>
-            <div><span>Paid</span><strong>{Money(numberValue(record.data.paid_cents))}</strong></div></div>
-          {lineItems(record.data.line_items).length ? <p className="muted">See the document for its itemized subtotal.</p>:null}
+          <div className="totals"><div><span>Total</span><strong>{Money(billingRecord.amount_cents)}</strong></div>
+            <div><span>Paid</span><strong>{Money(numberValue(billingRecord.data.paid_cents))}</strong></div></div>
+          {lineItems(billingRecord.data.line_items).length ? <p className="muted">See the document for its itemized subtotal.</p>:null}
           {!checkout ? <div className="actions">
-            {allowedPayments(entity,record).map((rule)=><button className="button subtle" key={rule.purpose}
+            {allowedPayments(entity,billingRecord).map((rule)=><button className="button subtle" key={rule.purpose}
               disabled={busy||mode==="disabled"} onClick={()=>start(rule.purpose)}>{rule.label} · {Money(rule.amount)}</button>)}
           </div>:<div className="notice"><p>Local test checkout · {Money(checkout.amount)}</p>
             <button className="button primary" disabled={busy} onClick={complete}>Complete test payment</button></div>}
@@ -394,9 +398,9 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
               item.provider_intent && item.refunded<item.amount && (!item.reconciliation_note||item.reconciliation_note==="Payment received after checkout closed.")) ?
               <button className="button small subtle" disabled={busy} onClick={()=>void showRefund(item)}>{item.refund_request?"Resume refund":"Refund"}</button>:null}
           </li>)}</ul>:null}
-          {subscribed && record.kind==="pass" && record.status!=="ended" && ["owner","manager"].includes(profile.role) ? <div className="actions">
-            {record.status==="active" ? <button type="button" className="button subtle" disabled={busy} onClick={()=>setBillingAction("pause")}>Pause billing</button>:null}
-            {record.status==="paused" ? <button type="button" className="button subtle" disabled={busy} onClick={()=>setBillingAction("resume")}>Resume billing</button>:null}
+          {subscribed && billingRecord.kind==="pass" && billingRecord.status!=="ended" && ["owner","manager"].includes(profile.role) ? <div className="actions">
+            {billingRecord.status==="active" ? <button type="button" className="button subtle" disabled={busy} onClick={()=>setBillingAction("pause")}>Pause billing</button>:null}
+            {billingRecord.status==="paused" ? <button type="button" className="button subtle" disabled={busy} onClick={()=>setBillingAction("resume")}>Resume billing</button>:null}
             <button type="button" className="button subtle" disabled={busy} onClick={()=>setBillingAction("cancel")}>End subscription</button>
           </div>:null}
           {billingAction ? <div className="notice panel-gap">
