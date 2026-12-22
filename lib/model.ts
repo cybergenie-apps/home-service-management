@@ -84,6 +84,9 @@ export type Charge = {
   provider_intent: string | null;
   provider_subscription: string | null;
   checkout_url: string | null;
+  checkout_tracked?:boolean;
+  reconciliation_note?:string|null;
+  refund_request?:{id:string;requested_amount:number|null;amount:number;status:string}|null;
   refunded: number;
   tender?: "stripe"|"cash"|"check"|"bank"|"other";
   reference?: string | null;

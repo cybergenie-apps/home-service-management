@@ -1,5 +1,5 @@
 "use client";
-import { useEffect,useState,type FormEvent } from "react";
+import { useEffect,useRef,useState,type FormEvent } from "react";
 import type { AppRecord } from "@/lib/model";
 import { Failure,Money,messageOf,requestJson } from "./ui";
 
@@ -9,6 +9,7 @@ export function HomeCredit({record,onSave}:{record:AppRecord;onSave:(row:AppReco
   const [error,setError]=useState("");
   const [busy,setBusy]=useState(false);
   const [reverse,setReverse]=useState("");
+  const requestKey=useRef<string|null>(null);
   const route="invoice/credit?id="+record.id;
   useEffect(()=>{
     let active=true;
@@ -21,10 +22,10 @@ export function HomeCredit({record,onSave}:{record:AppRecord;onSave:(row:AppReco
     const form=new FormData(event.currentTarget);
     try {
       const result=await requestJson<AppRecord>("invoice/credit",{
-        id:record.id,request:crypto.randomUUID(),reference:reverse||form.get("credit"),action:reverse?"reverse":"apply",
+        id:record.id,request:requestKey.current??=crypto.randomUUID(),reference:reverse||form.get("credit"),action:reverse?"reverse":"apply",
         amount:form.get("amount")||"0",reason:form.get("reason")||"",
       });
-      setReverse("");await onSave(result);
+      requestKey.current=null;setReverse("");await onSave(result);
     }catch(error){setError(messageOf(error));}finally{setBusy(false);}
   }
   return <section className="pad-divider panel-gap">

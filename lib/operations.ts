@@ -32,13 +32,17 @@ export async function recordDetails(profile:Profile,id:string) {
     db.from("app_credit_uses").select("pass_id").eq("pass_id",id).eq("cycle",row.data.credit_cycle ?? 0),
   ]);
   const messages=must(messageResult) as MessageRow[];
+  const payments=must(paymentResult) as Charge[];
+  const pending=payments.length?must(await db.from("app_refund_requests").select("id,payment_id,requested_amount,amount,status")
+    .in("payment_id",payments.map(payment=>payment.id)).in("status",["pending","submitted"]))??[]:[];
+
   const snapshotIds=messages.filter(row=>row.document_snapshot).map(row=>row.id);
   const attempts=snapshotIds.length?must(await db.from("app_message_attempts").select("message_id,attempt,status,error")
     .in("message_id",snapshotIds).order("attempt"))??[]:[];
   return {files,events,messages:messages.map(job=>({...job,
     document_snapshot:job.document_snapshot?visibleDocumentSnapshot(id,job.document_snapshot,profile):null,
     delivery_history:attempts.filter(row=>row.message_id===job.id)})),
-    payments:must(paymentResult) as Charge[],creditsUsed:(must(creditResult) as unknown[]).length};
+    payments:payments.map(payment=>({...payment,refund_request:pending.find(request=>request.payment_id===payment.id)??null})),creditsUsed:(must(creditResult) as unknown[]).length};
 }
 
 export async function teamDirectory(profile:Profile) {

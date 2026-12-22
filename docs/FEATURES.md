@@ -121,7 +121,7 @@ Open **Dispatch board** for a daily schedule grouped by technician. Move a visit
 
 Technicians can use the assigned-job view to record time, issue materials from inventory and return unused units. Customer sites, installed equipment and projects appear as linked records. Use job checklists for the required service steps and supplementary tasks for the visit.
 
-The office can enter a check, bank transfer or cash receipt on an invoice. Any extra funds recorded on a customer invoice become customer credit. Use **Customer tools → Customer credit** on another invoice to apply or reverse the allocation. Stripe and offline entries share the collectible balance.
+The office can enter a check, bank transfer or cash receipt on an invoice. Any extra funds recorded on a customer invoice become customer credit. Use **Customer tools → Customer credit** on another invoice to apply or reverse the allocation. Stripe and offline entries share the collectible balance. A positive invoice closes as paid when posted receipts and credit cover the total. Managers can review an outstanding checkout or resume a refund from Customer tools. A checkout with uncertain provider status stays open for reconciliation.
 
 Managers can set document numbering, terms, footer, logo and CC in **Document settings**. With **Include customer link** selected, a queued estimate or invoice email includes a live customer portal and a separate **View the issued document** link that renders the saved document. Both links expire 30 days after their scheduled send time. Pending messages are suppressed if the recipient authorization or link validity changes. Find the original message and delivery attempts in **Activity → Sent document history**.
 

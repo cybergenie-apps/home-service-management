@@ -54,25 +54,71 @@ export async function beginCheckout(
   if (charge.checkout_url) return {payment:charge.id,amount:charge.amount,mode:"stripe" as const,url:charge.checkout_url};
   const returnTo = appOrigin() + (input.token ? "/portal/" + input.token : "/workspace?record=" + row.id);
   const chargeMetadata = {payment_id:charge.id,record_id:row.id};
-  const session = await stripe.checkout.sessions.create({
+  const parameters:Stripe.Checkout.SessionCreateParams={
     mode:period ? "subscription" : "payment",
-    success_url:returnTo,
-    cancel_url:returnTo,
-    metadata:chargeMetadata,
-    client_reference_id:row.id,
-    ...(period ? {subscription_data:{metadata:chargeMetadata}} : {
-      payment_intent_data:{metadata:chargeMetadata},
-    }),
+    success_url:returnTo,cancel_url:returnTo,metadata:chargeMetadata,client_reference_id:row.id,
+    ...(period?{subscription_data:{metadata:chargeMetadata}}:{payment_intent_data:{metadata:chargeMetadata}}),
     line_items:[{quantity:1,price_data:{
       currency:"usd",unit_amount:charge.amount,product_data:{name:row.title},
-      ...(period ? {recurring:{interval:period}} : {}),
+      ...(period?{recurring:{interval:period}}:{}),
     }}],
-  },{idempotencyKey:"cybergenie-checkout-" + charge.id}).catch(() => {
-    throw new AppError("Stripe could not start checkout. Try again shortly.",502,"PROVIDER");
-  });
-  if (!session.url) throw new AppError("Stripe returned no checkout link.",502,"PROVIDER");
-  must(await db.from("app_payments").update({provider_checkout:session.id,checkout_url:session.url}).eq("id",charge.id));
+  };
+  const attempt=first(must(await db.rpc("app_prepare_checkout",{p_payment:charge.id,p_parameters:parameters}))) as CheckoutAttempt;
+  const session=await createCheckoutSession(stripe,charge,attempt);
+  if (!session.url) throw new AppError("Stripe returned no checkout link. Ask a manager to reconcile this checkout.",409,"PAYMENT");
+  await saveCheckoutSession(charge,session);
   return {payment:charge.id,amount:charge.amount,mode:"stripe" as const,url:session.url};
+}
+
+type CheckoutAttempt={parameters:Stripe.Checkout.SessionCreateParams;started_at:string};
+const retryWindow=23*60*60*1000;
+
+async function createCheckoutSession(stripe:Stripe,charge:Charge,attempt:CheckoutAttempt) {
+  if(Date.now()-Date.parse(attempt.started_at)>=retryWindow)
+    throw new AppError("This checkout needs verification in Stripe. Ask a manager to reconcile it.",409,"PAYMENT");
+  return stripe.checkout.sessions.create(attempt.parameters,{idempotencyKey:"cybergenie-checkout-"+charge.id}).catch(()=>{
+    throw new AppError("Stripe could not confirm checkout. Retry the same checkout or ask a manager to reconcile it.",502,"PROVIDER");
+  });
+}
+
+async function saveCheckoutSession(charge:Charge,session:Stripe.Checkout.Session) {
+  if(session.metadata?.payment_id!==charge.id || session.metadata?.record_id!==charge.record_id)
+    throw new AppError("The provider checkout does not match this payment.",409,"PAYMENT");
+  const stored=must(await admin().from("app_payments").update({provider_checkout:session.id,checkout_url:session.url})
+    .eq("id",charge.id).or("provider_checkout.is.null,provider_checkout.eq."+session.id).select("id"));
+  if(!stored?.length) throw new AppError("This payment is linked to a different checkout.",409,"PAYMENT");
+}
+
+export async function reconcileCheckout(record:AppRecord,paymentId:string,sessionId:string|undefined,profile:Profile) {
+  assertManager(profile);
+  assertReader(profile,record);
+  const db=admin();
+  const charge=first(must(await db.from("app_payments").select("*").eq("id",paymentId).eq("record_id",record.id).maybeSingle())) as Charge;
+  if(charge.tender!=="stripe"||!["open","void"].includes(charge.status)) throw new AppError("Choose an outstanding checkout.",409,"PAYMENT");
+  if(charge.status==="void") return {status:"void"};
+  const mode=integrationsMode();
+  if(mode==="disabled") throw new AppError("Configure payments before reconciling a checkout.",503,"CONFIG");
+  const attempt=must(await db.from("app_checkout_attempts").select("parameters,started_at").eq("payment_id",charge.id).maybeSingle()) as CheckoutAttempt|null;
+  if(mode==="demo" || !sessionId&&!charge.provider_checkout&&!attempt&&charge.checkout_tracked) {
+    return {status:must(await db.rpc("app_close_unsubmitted_checkout",{p_actor:profile.id,p_record:record.id,p_payment:charge.id,p_demo:mode==="demo"}))};
+  }
+  const stripe=stripeClient();
+  const known=charge.provider_checkout??sessionId;
+  let session=known?await stripe.checkout.sessions.retrieve(known):attempt?await createCheckoutSession(stripe,charge,attempt):null;
+  if(!session) throw new AppError("Find the checkout in Stripe and enter its session ID to verify it.",409,"PAYMENT");
+  await saveCheckoutSession(charge,session);
+  if(session.status==="open"&&session.payment_status==="unpaid") {
+    try {session=await stripe.checkout.sessions.expire(session.id);}
+    catch {session=await stripe.checkout.sessions.retrieve(session.id);}
+  }
+  if(session.payment_status==="paid"||session.status==="expired"&&session.payment_status==="unpaid") {
+    const category=session.payment_status==="paid"?"paid":"expired";
+    return {status:await applyPaymentEvent("checkout-review:"+session.id+":"+category,{
+      payment:charge.id,category,amount:session.amount_total??0,currency:session.currency??"",
+      checkout:session.id,intent:identifier(session.payment_intent),subscription:identifier(session.subscription),timestamp:0,
+    })};
+  }
+  throw new AppError("Stripe has not confirmed payment or expiration. This checkout remains under review.",409,"PAYMENT");
 }
 
 type PaymentEvent = {
@@ -118,12 +164,11 @@ export async function handleStripeWebhook(raw: string, signature: string) {
     });
   }
   if (event.type === "charge.refunded") {
-    const charge = event.data.object;
-    const intent = identifier(charge.payment_intent);
-    if (!intent) return "ignored";
-    const found = must(await db.from("app_payments").select("id").eq("provider_intent",intent).maybeSingle()) as {id:string}|null;
-    if (!found) return "ignored";
-    return applyPaymentEvent(event.id,{...empty,payment:found.id,category:"refund",amount:charge.amount_refunded,intent});
+    const charge=event.data.object;
+    const intent=identifier(charge.payment_intent);
+    if(!intent) return "ignored";
+    return must(await db.rpc("app_observe_stripe_refund",{p_event_id:event.id,p_intent:intent,
+      p_amount:charge.amount_refunded,p_currency:charge.currency})) as string;
   }
   if (event.type === "invoice.paid" || event.type === "invoice.payment_failed") {
     const invoice = event.data.object;
@@ -154,40 +199,60 @@ export async function completeDemoPayment(input: {payment:string;id?:string;toke
     id:"evt_demo_"+payment.id,type:"checkout.session.completed",created:Math.floor(Date.now()/1000),
     data:{object:{id:"cs_test_"+payment.id,amount_total:payment.amount,currency:"usd",payment_status:"paid",
       payment_intent:"pi_test_"+payment.id,subscription:payment.period ? "sub_test_"+payment.id : null,
-      metadata:{payment_id:payment.id}}},
+      metadata:{payment_id:payment.id,record_id:row.id}}},
   });
   const signature = stripeClient().webhooks.generateTestHeaderString({payload:raw,secret:webhookSecret()});
   return {result:await handleStripeWebhook(raw,signature)};
 }
 
-export async function refundPayment(record: AppRecord,paymentId:string,requested:number | undefined,profile:Profile) {
+type RefundRequest={id:string;amount:number;baseline_refunded:number;status:string;created_at:string;provider_refund_id:string|null};
+
+export async function refundPayment(record: AppRecord,paymentId:string,requestId:string,requested:number|undefined,profile:Profile) {
   assertManager(profile);
   assertReader(profile,record);
-  const db = admin();
-  const charge = first(must(await db.from("app_payments").select("*").eq("id",paymentId)
-    .eq("record_id",record.id).maybeSingle()) as Charge|null);
-  const remainder = charge.amount - charge.refunded;
-  const amount = requested ?? remainder;
-  if (!charge.provider_intent || !["paid","issue"].includes(charge.status) || amount < 1 || amount > remainder) {
-    throw new AppError("This payment cannot be refunded for that amount.",409);
+  const db=admin();
+  const mode=integrationsMode();
+  if(mode==="disabled") throw new AppError("Payments are disabled.",503);
+  const operation=first(must(await db.rpc("app_begin_refund",{p_actor:profile.id,p_record:record.id,p_payment:paymentId,
+    p_request:requestId,p_requested:requested??null}))) as RefundRequest;
+  if(operation.status==="settled") return {status:"refunded"};
+  if(operation.status==="failed") return {status:"failed"};
+  const charge=first(must(await db.from("app_payments").select("*").eq("id",paymentId).eq("record_id",record.id).single())) as Charge;
+  if(mode==="demo") {
+    const result=must(await db.rpc("app_observe_stripe_refund",{p_event_id:"evt_refund_"+operation.id,
+      p_intent:charge.provider_intent,p_amount:operation.baseline_refunded+operation.amount,p_currency:charge.currency}));
+    return {status:result==="duplicate"?"refunded":result};
   }
-  const mode = integrationsMode();
-  if (mode === "demo") {
-    const raw = JSON.stringify({id:"evt_refund_"+charge.id+"_"+(charge.refunded+amount),type:"charge.refunded",
-      data:{object:{amount_refunded:charge.refunded+amount,payment_intent:charge.provider_intent}}});
-    const signature = stripeClient().webhooks.generateTestHeaderString({payload:raw,secret:webhookSecret()});
-    return {status:await handleStripeWebhook(raw,signature)};
+  const stripe=stripeClient();
+  let refund:Stripe.Refund|undefined;
+  try {
+    if(operation.provider_refund_id) refund=await stripe.refunds.retrieve(operation.provider_refund_id);
+    else if(Date.now()-Date.parse(operation.created_at)<retryWindow) {
+      refund=await stripe.refunds.create({payment_intent:charge.provider_intent!,amount:operation.amount,
+        metadata:{operation_id:operation.id}},{idempotencyKey:"cybergenie-refund-"+operation.id});
+    } else {
+      for await(const candidate of stripe.refunds.list({payment_intent:charge.provider_intent!,limit:100})) {
+        if(candidate.metadata?.operation_id===operation.id){refund=candidate;break;}
+      }
+    }
+  } catch {
+    throw new AppError("Stripe could not confirm this refund. Retry the same refund request for reconciliation.",502,"PROVIDER");
   }
-  if (mode !== "live") throw new AppError("Payments are disabled.",503);
-  const stripe = stripeClient();
-  const refund = await stripe.refunds.create({payment_intent:charge.provider_intent,amount},{
-    idempotencyKey:"cybergenie-refund-"+charge.id+"-"+charge.refunded+"-"+amount,
-  }).catch(() => { throw new AppError("Stripe could not start the refund.",502,"PROVIDER"); });
-  must(await db.from("app_events").insert({record_id:record.id,actor_id:profile.id,type:"refund_requested",
-    detail:{amount,provider_status:refund.status}}));
+  if(!refund || identifier(refund.payment_intent)!==charge.provider_intent || refund.amount!==operation.amount)
+    throw new AppError("Verify the existing refund in Stripe before starting another refund.",409,"PAYMENT");
+  const failed=refund.status==="failed"||refund.status==="canceled";
+  must(await db.from("app_refund_requests").update({provider_refund_id:refund.id,status:failed?"failed":"submitted"})
+    .eq("id",operation.id).in("status",["pending","submitted"]));
+  if(failed) return {status:"failed"};
+  const providerCharge=identifier(refund.charge);
+  if(refund.status==="succeeded"&&providerCharge) {
+    const received=await stripe.charges.retrieve(providerCharge);
+    must(await db.rpc("app_observe_stripe_refund",{p_event_id:"refund-check:"+refund.id+":"+received.amount_refunded,
+      p_intent:charge.provider_intent,p_amount:received.amount_refunded,p_currency:received.currency}));
+    return {status:"refunded"};
+  }
   return {status:"requested"};
 }
-
 
 export async function manageSubscription(
   input:{id?:string;token?:string;command:"portal"|"pause"|"resume"|"cancel"},

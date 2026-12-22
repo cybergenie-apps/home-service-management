@@ -16,7 +16,7 @@ import { handleTwilioVoice } from "@/lib/twilio";
 import { paymentPurposes, type Profile } from "@/lib/model";
 import { exportRecords, fileDownload, importRecords, inviteTeam, processScheduledRecords, publishUpdates,
   recordDetails, shareRecord, teamDirectory, uploadFile } from "@/lib/operations";
-import { beginCheckout, completeDemoPayment, handleStripeWebhook, manageSubscription, refundPayment } from "@/lib/payments";
+import { beginCheckout, completeDemoPayment, handleStripeWebhook, manageSubscription, reconcileCheckout, refundPayment } from "@/lib/payments";
 import { assertOperator, defaultZone, listWorkspace, recordById, saveRecord, visibleRecord } from "@/lib/records";
 import { AppError, draftSchema, intakeSchema, parse, uuid } from "@/lib/validation";
 
@@ -222,8 +222,12 @@ async function handlePost(request:Request, path:string[]) {
     case "payments/offline": return appResponse(await offlinePayment(input,profile),201);
     case "payments/offline/reverse": return appResponse(await reverseOfflinePayment(input,profile));
     case "payments/refund": {
-      const body = parse(z.object({id:uuid,payment:uuid,amount:z.number().int().positive().optional()}),input);
-      return appResponse(await refundPayment(await recordById(admin(),body.id),body.payment,body.amount,profile));
+      const body = parse(z.object({id:uuid,payment:uuid,request:uuid,amount:z.number().int().positive().optional()}),input);
+      return appResponse(await refundPayment(await recordById(admin(),body.id),body.payment,body.request,body.amount,profile));
+    }
+    case "payments/reconcile": {
+      const body=parse(z.object({id:uuid,payment:uuid,session:z.string().regex(/^cs_[A-Za-z0-9_]+$/).max(250).optional()}),input);
+      return appResponse(await reconcileCheckout(await recordById(admin(),body.id),body.payment,body.session,profile));
     }
     case "outbox/run": {
       assertOperator(profile);

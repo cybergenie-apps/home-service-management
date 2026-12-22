@@ -53,6 +53,9 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
   const [priceItem,setPriceItem] = useState("");
   const [billingAction,setBillingAction] = useState<"pause"|"resume"|"cancel"|null>(null);
   const [refundAmount,setRefundAmount] = useState("");
+  const refundRequest=useRef("");
+  const [recoverCheckout,setRecoverCheckout]=useState("");
+  const [checkoutSession,setCheckoutSession]=useState("");
   const operator = isOperator(profile);
   const editable = operator || profile.role === "vendor" && record?.kind === "ticket" ||
     profile.role==="technician" && record?.kind==="job";
@@ -148,9 +151,18 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
     event.preventDefault();
     await run(async () => {
       const amount = refundAmount ? Math.round(Number(refundAmount)*100) : undefined;
-      const result = await requestJson<{status:string}>("payments/refund",{id,payment:refund,amount});
+      const result = await requestJson<{status:string}>("payments/refund",{id,payment:refund,request:refundRequest.current,amount});
       setRefund("");setRefundAmount("");await updateDetails();await reload();
-      setNotice(result.status === "requested" ? "Refund requested. The provider event will update the balance." : "Refund recorded.");
+      setNotice(result.status==="failed"?"The provider refund failed. Review it and start a new attempt.":
+        result.status==="requested"?"Refund requested. The provider event will update the balance.":"Refund recorded.");
+    });
+  }
+  async function reconcilePayment(event:FormEvent) {
+    event.preventDefault();
+    await run(async()=>{
+      const result=await requestJson<{status:string}>("payments/reconcile",{id,payment:recoverCheckout,session:checkoutSession||undefined});
+      setRecoverCheckout("");setCheckoutSession("");await updateDetails();await reload();
+      setNotice(result.status==="void"?"Checkout closed. The outstanding balance is available again.":"Provider checkout reviewed. Check the current balance and payment status.");
     });
   }
   async function manageBilling() {
@@ -313,8 +325,15 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
           {detail?.payments.length ? <ul className="payment-list">{detail.payments.map((item)=><li key={item.id}>
             <span>{labelFor(item.purpose)} · {Money(item.amount)}{item.refunded ? " · refunded "+Money(item.refunded):""}</span>
             <Status value={item.status}/>
-            {["owner","manager"].includes(profile.role) && ["paid","issue"].includes(item.status) && (item.tender ?? "stripe")==="stripe" && item.provider_intent && item.refunded<item.amount ?
-              <button className="button small subtle" onClick={()=>{setRefund(item.id);setRefundAmount("");}}>Refund</button>:null}
+            {item.reconciliation_note?<small>{item.reconciliation_note}</small>:null}
+            {manager && item.status==="open" && (item.tender??"stripe")==="stripe" ?
+              <button className="button small subtle" type="button" onClick={()=>{setRecoverCheckout(item.id);setCheckoutSession("");}}>Reconcile checkout</button>:null}
+            {manager && (item.refund_request || ["paid","issue"].includes(item.status) && (item.tender??"stripe")==="stripe" &&
+              item.provider_intent && item.refunded<item.amount && (!item.reconciliation_note||item.reconciliation_note==="Payment received after checkout closed.")) ?
+              <button className="button small subtle" onClick={()=>{
+                refundRequest.current=item.refund_request?.id??crypto.randomUUID();
+                setRefund(item.id);setRefundAmount(item.refund_request?.requested_amount!=null?String(item.refund_request.requested_amount/100):"");
+              }}>{item.refund_request?"Resume refund":"Refund"}</button>:null}
           </li>)}</ul>:null}
           {subscribed && record.kind==="pass" && record.status!=="ended" && ["owner","manager"].includes(profile.role) ? <div className="actions">
             {record.status==="active" ? <button type="button" className="button subtle" disabled={busy} onClick={()=>setBillingAction("pause")}>Pause billing</button>:null}
@@ -326,9 +345,15 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
             <div className="actions"><button type="button" className="button primary" disabled={busy} onClick={manageBilling}>Confirm billing change</button>
               <button type="button" className="button subtle" onClick={()=>setBillingAction(null)}>Back</button></div>
           </div>:null}
+          {recoverCheckout?<form onSubmit={reconcilePayment} className="panel pad nested-form">
+            <p>Check the provider status. An unpaid open checkout can be expired and a completed payment will be reconciled.</p>
+            <label className="field"><span>Stripe checkout session ID (if needed)</span><input value={checkoutSession} onChange={event=>setCheckoutSession(event.target.value)}/></label>
+            <div className="actions"><button className="button primary" disabled={busy}>Verify and reconcile</button>
+              <button type="button" className="button subtle" onClick={()=>setRecoverCheckout("")}>Back</button></div>
+          </form>:null}
           {refund ? <form onSubmit={requestRefund} className="panel pad nested-form">
             <label className="field"><span>Refund amount (blank for remaining)</span><input type="number" min="0.01" step="0.01"
-              value={refundAmount} onChange={(event)=>setRefundAmount(event.target.value)}/></label>
+              value={refundAmount} readOnly={!!detail?.payments.find(item=>item.id===refund)?.refund_request} onChange={(event)=>setRefundAmount(event.target.value)}/></label>
             <div className="actions"><button className="button primary" disabled={busy}>Confirm refund</button>
               <button className="button subtle" type="button" onClick={()=>setRefund("")}>Back</button></div>
           </form>:null}

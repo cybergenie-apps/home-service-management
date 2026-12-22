@@ -230,3 +230,40 @@ try {
     must(await db.from("app_records").delete().eq("id",id));
   }
 }
+
+{
+  const id=randomUUID();
+  const invoice=first(must(await db.from("app_records").insert({id,kind:"invoice",title:"Synthetic refund retry",
+    status:"open",amount_cents:2000}).select("*").single())) as AppRecord;
+  const begin={p_record:id,p_version:invoice.version,p_purpose:"invoice",p_amount:2000,p_period:null,p_target:"paid"};
+  const charge=first(must(await db.rpc("app_begin_payment",begin))) as Charge;
+  const intent="pi_order_"+charge.id;
+  const paymentEvent={p_event_id:"evt_paid_"+charge.id,p_payment:charge.id,p_category:"paid",p_amount:2000,
+    p_currency:"usd",p_checkout:"cs_order_"+charge.id,p_intent:intent,p_subscription:null};
+  const refundEvent={p_event_id:"evt_early_"+charge.id,p_intent:intent,p_amount:500,p_currency:"usd"};
+  try {
+    assert.equal(must(await db.rpc("app_observe_stripe_refund",refundEvent)),"pending");
+    assert.equal(must(await db.rpc("app_apply_payment",paymentEvent)),"paid");
+    const read=async()=>first(must(await db.from("app_records").select("*").eq("id",id).single())) as AppRecord;
+    assert.equal((await read()).data.paid_cents,1500);
+    assert.equal((await read()).status,"open");
+    const operation={p_actor:ownerId,p_record:id,p_payment:charge.id,p_request:randomUUID(),p_requested:250};
+    const firstAttempt=first(must(await db.rpc("app_begin_refund",operation)));
+    assert.equal(firstAttempt.amount,250);
+    assert.equal(first(must(await db.rpc("app_begin_refund",operation))).id,firstAttempt.id);
+    assert.match((await db.rpc("app_begin_refund",{...operation,p_request:randomUUID()})).error?.message??"",/PAYMENT:/);
+    const observed={...refundEvent,p_event_id:"evt_next_"+charge.id,p_amount:750};
+    assert.equal(must(await db.rpc("app_observe_stripe_refund",observed)),"refunded");
+    assert.equal(must(await db.rpc("app_observe_stripe_refund",observed)),"duplicate");
+    assert.equal(first(must(await db.rpc("app_begin_refund",operation))).status,"settled");
+    assert.equal((await read()).data.paid_cents,1250);
+    const next=first(must(await db.rpc("app_begin_payment",{...begin,p_version:(await read()).version,p_amount:750}))) as Charge;
+    assert.equal(must(await db.rpc("app_close_unsubmitted_checkout",{p_actor:ownerId,p_record:id,p_payment:next.id,p_demo:true})),"void");
+    assert.equal(must(await db.rpc("app_apply_payment",{...paymentEvent,p_event_id:"evt_late_"+next.id,p_payment:next.id,p_amount:750,
+      p_intent:"pi_late_"+next.id,p_checkout:"cs_late_"+next.id})),"needs_review");
+    assert.equal((await read()).data.payment_status,"needs_review");
+  } finally {
+    must(await db.from("app_payments").delete().eq("record_id",id));
+    must(await db.from("app_records").delete().eq("id",id));
+  }
+}
