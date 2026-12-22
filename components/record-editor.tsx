@@ -22,9 +22,9 @@ import {
 type Props = {
   entity:Entity;record?:AppRecord;initial?:RecordDraft;records:AppRecord[];people:Profile[];profile:Profile;zone:string;mode:string;
   onClose:()=>void;onSave:(row:AppRecord)=>Promise<void>;onConvert:(row:AppRecord,action:Conversion)=>void;
-  onOpen:(row:AppRecord)=>void;reload:()=>Promise<unknown>;
+  onOpen:(row:AppRecord)=>void;onReadback:(row:AppRecord)=>void;reload:()=>Promise<unknown>;
 };
-type Details = {files:FileRow[];events:EventRow[];messages:MessageRow[];payments:Charge[];creditsUsed?:number;view?:PortalView};
+type Details = {record?:AppRecord;files:FileRow[];events:EventRow[];messages:MessageRow[];payments:Charge[];creditsUsed?:number;view?:PortalView};
 type Checkout = {payment:string;amount:number;mode:"demo" | "stripe";url:string|null};
 
 function beginning(entity:Entity,record?:AppRecord,initial?:RecordDraft) {
@@ -34,7 +34,7 @@ function beginning(entity:Entity,record?:AppRecord,initial?:RecordDraft) {
   return {...data,...initial?.data};
 }
 
-export function RecordEditor({entity,record,initial,records,people,profile,zone,mode,onClose,onSave,onConvert,onOpen,reload}:Props) {
+export function RecordEditor({entity,record,initial,records,people,profile,zone,mode,onClose,onSave,onConvert,onOpen,onReadback,reload}:Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [tab,setTab] = useState("details");
   const [title,setTitle] = useState(record?.title ?? initial?.title ?? "");
@@ -91,6 +91,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
   const additional=customFields(records,entity.key,stringValue(data.location)||record?.location_id||null);
   async function save(event:FormEvent) {
     event.preventDefault();
+    if(readback){setError("Refresh the record details before saving.");return;}
     const allowed = operator ? data : Object.fromEntries(Object.entries(data)
       .filter(([key])=>(profile.role==="technician"?["checked_steps","completion","notes"]:["starts_at","ends_at","resolution"]).includes(key)));
     const pendingKey="home-service:create:"+profile.id+":"+entity.key;
@@ -237,8 +238,16 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
     });
   }
   const priced = records.filter((row)=>row.kind==="price_item"&&row.status==="active");
-  const billingRecord = record ? records.find(row=>row.id===record.id)??record : undefined;
-  const displayRecord = tab==="customer" ? billingRecord : record;
+  const billingRecord = operator&&entity.payments?.length ?
+    [record,records.find(row=>row.id===id),detail?.record].reduce<AppRecord|undefined>(
+      (latest,row)=>row&&(!latest||row.version>=latest.version)?row:latest,undefined) : record;
+  const readback=record&&billingRecord&&billingRecord.version>record.version?billingRecord:undefined;
+  const unsaved=!!readback&&!!record&&(title!==record.title||status!==record.status||
+    JSON.stringify(data)!==JSON.stringify(beginning(entity,record))||JSON.stringify(custom)!==JSON.stringify(readCustomValues(record.data.custom_values)));
+  function adoptReadback(row:AppRecord) {
+    setTitle(row.title);setStatus(row.status);setData(beginning(entity,row));setCustom(readCustomValues(row.data.custom_values));
+    onReadback(row);
+  }
   const subscribed = detail?.payments.some((item)=>item.period && item.provider_subscription && item.status==="paid");
   const canRestore=record?.status==="archived"&&recoverableConfiguration.has(entity.key);
   const manager=profile.role==="owner"||profile.role==="manager";
@@ -256,12 +265,12 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
   return <dialog className="record-dialog" ref={dialog} aria-labelledby="record-heading" onCancel={(event)=>{event.preventDefault();onClose();}}>
     <div className="drawer-header">
       <div><p className="eyebrow">{entity.label}{record?.data.document_number ? " · "+String(record.data.document_number):""}</p><h2 id="record-heading">{record?.title ?? "New "+entity.label.toLowerCase()}</h2></div>
-      {displayRecord ? <Status value={displayRecord.status} label={statusLabels.get(displayRecord.status)?.label} tone={statusLabels.get(displayRecord.status)?.tone}/>:null}
+      {billingRecord ? <Status value={billingRecord.status} label={statusLabels.get(billingRecord.status)?.label} tone={statusLabels.get(billingRecord.status)?.tone}/>:null}
       <button className="button icon subtle" type="button" aria-label="Close record" onClick={onClose}><Glyph name="close"/></button>
     </div>
     <div className="drawer-tabs tab-list">
       {tabs.map((option)=><button key={option} type="button" aria-pressed={tab===option} className={tab===option?"selected":""}
-        onClick={()=>{setTab(option);setError("");}}>{option==="customer"?"Customer tools":labelFor(option)}</button>)}
+        onClick={()=>{if(option==="details"&&readback&&!unsaved)adoptReadback(readback);setTab(option);setError("");}}>{option==="customer"?"Customer tools":labelFor(option)}</button>)}
     </div>
     <div className="drawer-content">
       {error ? <Failure>{error}</Failure>:null}
@@ -271,6 +280,10 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
       }}>Start separate creation</button>:null}
       {notice ? <p className="notice" role="status">{notice}</p>:null}
       {tab==="details" ? <>
+        {readback&&editable?<section className="notice">
+          <p>This record changed. Refresh the details before saving.{unsaved?" Refreshing discards your unsaved edits.":""}</p>
+          <button type="button" className="button subtle" disabled={busy} onClick={()=>adoptReadback(readback)}>{unsaved?"Discard edits and refresh":"Refresh details"}</button>
+        </section>:null}
         {record&&canRestore&&manager?<section className="notice">
           <p>Restore the previous configuration status. A restored public service can be published after review.</p>
           <button type="button" className="button subtle" disabled={busy} onClick={async()=>{
@@ -452,7 +465,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
     </div>
     <footer className="drawer-footer">
       <button className="button subtle" onClick={onClose}>Close</button>
-      {tab==="details" && editable ? <button className="button primary" form="record-form" type="submit" disabled={busy}>
+      {tab==="details" && editable ? <button className="button primary" form="record-form" type="submit" disabled={busy||!!readback}>
         {busy?"Saving…":record?"Save changes":"Create "+entity.label.toLowerCase()}
       </button>:null}
     </footer>

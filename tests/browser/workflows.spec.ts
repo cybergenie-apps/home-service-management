@@ -481,6 +481,9 @@ testWithGuest("field staff see only assigned work and redacted site history, and
   const scoped=(await (await guest.request.get("/api/workspace")).json()).records as AppRecord[];
   expect(scoped.map(row=>row.id)).toEqual([job.id]);
   expect(scoped[0]).toMatchObject({amount_cents:0,customer_id:null});
+  const assignedDetails=await guest.request.get("/api/record?id="+job.id);
+  expect(assignedDetails.ok(),await assignedDetails.text()).toBeTruthy();
+  expect((await assignedDetails.json()).record).toBeUndefined();
   const denied=await guest.request.get("/api/record?id="+fixture.ids.otherRecord);
   expect(denied.status()).toBe(404);
   expect((await guest.request.post("/api/share",{data:{id:job.id}})).status()).toBe(403);
@@ -836,7 +839,8 @@ test("a creation response lost before reload recovers the saved record",async({p
 
 test("a settled partial refund is recovered after the acknowledgement is lost",async({page})=>{
   await signIn(page);
-  const invoiceResponse=await page.request.post("/api/record",{data:{kind:"invoice",title:"Synthetic refund recovery",
+  const title="Synthetic refund recovery "+randomUUID().slice(0,8);
+  const invoiceResponse=await page.request.post("/api/record",{data:{kind:"invoice",title,
     status:"open",data:{customer:fixture.ids.member,location:fixture.ids.site,amount:"100"}}});
   expect(invoiceResponse.ok(),await invoiceResponse.text()).toBeTruthy();
   const invoice=await invoiceResponse.json() as AppRecord;
@@ -856,7 +860,16 @@ test("a settled partial refund is recovered after the acknowledgement is lost",a
   await dialog(page).getByRole("button",{name:"Confirm refund",exact:true}).click();
   await expect(dialog(page).locator('.drawer-content > [role="alert"]')).toBeVisible();
   await page.unroute("**/api/payments/refund");
+  await page.route("**/api/workspace",async route=>{
+    const response=await route.fetch();
+    const body=await response.json();
+    await route.fulfill({response,json:{...body,records:(body.records as AppRecord[]).filter(row=>row.id!==invoice.id)}});
+  });
   await page.reload();
+  await page.getByRole("button",{name:"Search workspace",exact:true}).click();
+  await page.getByLabel("Search all records").fill(title);
+  await page.getByRole("button",{name:"Search",exact:true}).click();
+  await page.getByRole("button",{name:new RegExp(title)}).click();
   await dialog(page).getByRole("button",{name:"Customer tools",exact:true}).click();
   await expect(dialog(page).getByRole("button",{name:"Refund",exact:true})).toBeVisible();
   await page.route("**/api/record?id="+invoice.id,route=>route.abort("failed"));
@@ -869,5 +882,8 @@ test("a settled partial refund is recovered after the acknowledgement is lost",a
   await expect(dialog(page).locator(".totals").getByText("$90.00",{exact:true})).toBeVisible();
   await expect(dialog(page).locator(".drawer-header").getByText("Open",{exact:true})).toBeVisible();
   const details=await page.request.get("/api/record?id="+invoice.id).then(response=>response.json());
+  expect(details.record).toMatchObject({id:invoice.id,status:"open",data:{paid_cents:9000}});
   expect(details.payments.find((payment:{id:string})=>payment.id===charge.payment).refunded).toBe(1000);
+  await dialog(page).getByRole("button",{name:"Details",exact:true}).click();
+  await expect(dialog(page).getByLabel("Status",{exact:true})).toHaveValue("open");
 });

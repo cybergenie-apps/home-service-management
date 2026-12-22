@@ -42,7 +42,8 @@ export async function recordDetails(profile:Profile,id:string) {
   const snapshotIds=messages.filter(row=>row.document_snapshot).map(row=>row.id);
   const attempts=snapshotIds.length?must(await db.from("app_message_attempts").select("message_id,attempt,status,error")
     .in("message_id",snapshotIds).order("attempt"))??[]:[];
-  return {files,events,messages:messages.map(job=>({...job,
+  return {record:isOperator(profile)&&definition.entities.some(entity=>entity.key===row.kind&&entity.payments?.length)?row:undefined,
+    files,events,messages:messages.map(job=>({...job,
     document_snapshot:job.document_snapshot?visibleDocumentSnapshot(id,job.document_snapshot,profile):null,
     delivery_history:attempts.filter(row=>row.message_id===job.id)})),
     payments:payments.map(payment=>({...payment,refund_request:pending.find(request=>request.payment_id===payment.id)??null})),creditsUsed:(must(creditResult) as unknown[]).length};
