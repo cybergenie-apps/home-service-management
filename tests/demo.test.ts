@@ -1,0 +1,131 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, dirname, join, resolve } from "node:path";
+import { test, type TestContext } from "node:test";
+
+const setup = resolve("scripts/local.mjs");
+const platform = {skip:process.platform === "win32"};
+
+function fixture(t:TestContext) {
+  const root = mkdtempSync(join(tmpdir(),"home-service-demo-test-"));
+  t.after(() => rmSync(root,{recursive:true,force:true}));
+  const bin = join(root,"node_modules/.bin");
+  const dir = join(root,".supabase-demo");
+  const config = join(root,"supabase/config.toml");
+  const calls = join(root,"calls.jsonl");
+  mkdirSync(bin,{recursive:true});
+  mkdirSync(join(root,"supabase/migrations"),{recursive:true});
+  copyFileSync(resolve("supabase/config.toml"),config);
+  writeFileSync(join(root,"supabase/migrations/20261226000000_fixture.sql"),"-- synthetic migration\n");
+  function executable(name:string,body:string) {
+    const path = join(bin,name);
+    writeFileSync(path,"#!/usr/bin/env node\n"+body);
+    chmodSync(path,0o700);
+  }
+  executable("supabase",`
+    const fs = require("node:fs");
+    const args = process.argv.slice(2);
+    fs.appendFileSync(process.env.DEMO_TEST_CALLS, JSON.stringify({cwd:process.cwd(),args}) + "\\n");
+    if (args.includes("status")) {
+      console.log('API_URL="http://127.0.0.1:55321"');
+      console.log('DB_URL="postgresql://localhost:55322/postgres"');
+      console.log('PUBLISHABLE_KEY="fixture-publishable"');
+      console.log('SECRET_KEY="' + (process.env.DEMO_TEST_KEY || "fixture-service") + '"');
+    }
+  `);
+  executable("docker",`
+    const [command,name] = process.argv.slice(2);
+    if (command === "port") {
+      console.log(name.startsWith("supabase_kong_") ? "8000/tcp -> 0.0.0.0:55321" : "5432/tcp -> 0.0.0.0:55322");
+    } else {
+      console.log(process.env.DEMO_TEST_DOCKER_ENDPOINT || "unix:///tmp/demo-test-docker.sock");
+    }
+  `);
+  executable("npm","process.exitCode = 0;");
+  return {
+    root, dir, config, envFile:join(root,".env.local"),
+    run:(args:string[], overrides:Record<string,string> = {}) => spawnSync(process.execPath,[setup,...args],{
+      cwd:root,encoding:"utf8",env:{
+        PATH:[bin,dirname(process.execPath),process.env.PATH ?? ""].join(delimiter),
+        HOME:root, NODE_ENV:"test", DEMO_TEST_CALLS:calls, ...overrides,
+      },
+    }),
+    calls:():{cwd:string;args:string[]}[] => existsSync(calls) ? readFileSync(calls,"utf8").trim().split("\n").map(line => JSON.parse(line)) : [],
+  };
+}
+
+test("setup gives each checkout a distinct Supabase project and uses its generated directory",platform,t => {
+  const left = fixture(t);
+  const right = fixture(t);
+  const canonical = readFileSync(left.config,"utf8");
+  const ids = [left,right].map(site => {
+    const result = site.run(["start"]);
+    assert.equal(result.status,0,result.stderr);
+    const start = site.calls().find(call => call.args.includes("start"));
+    assert.equal(start?.cwd,site.dir);
+    assert.ok(start?.args.includes("--workdir") && start.args.includes(site.dir));
+    assert.equal(readFileSync(site.config,"utf8"),canonical);
+    assert.ok(existsSync(join(site.dir,"supabase/migrations/20261226000000_fixture.sql")));
+    const generated = readFileSync(join(site.dir,"supabase/config.toml"),"utf8");
+    assert.match(generated,/^port = 55321$/m);
+    return /^project_id = "([^"]+)"$/m.exec(generated)?.[1];
+  });
+  assert.ok(ids.every(Boolean));
+  assert.notEqual(ids[0],ids[1]);
+});
+
+test("setup refuses inherited hosted settings before running Supabase",platform,t => {
+  const site = fixture(t);
+  const result = site.run(["start"],{NEXT_PUBLIC_SUPABASE_URL:"https://demo-fixture.invalid"});
+  assert.equal(result.status,1);
+  assert.match(result.stderr,/NEXT_PUBLIC_SUPABASE_URL/);
+  assert.deepEqual(site.calls(),[]);
+});
+
+test("reset verifies the current demo credentials and requests a local reset",platform,t => {
+  const site = fixture(t);
+  const start = site.run(["start"]);
+  assert.equal(start.status,0,start.stderr);
+  const mismatch = site.run(["reset"],{DEMO_TEST_KEY:"different-fixture-service"});
+  assert.equal(mismatch.status,1);
+  assert.ok(!site.calls().some(call => call.args.includes("reset")));
+  const reset = site.run(["reset"]);
+  assert.equal(reset.status,0,reset.stderr);
+  const command = site.calls().find(call => call.args.includes("reset"));
+  assert.equal(command?.cwd,site.dir);
+  assert.ok(command?.args.includes("--local"));
+});
+
+test("stop targets the checkout's stack without requiring a generated environment",platform,t => {
+  const site = fixture(t);
+  const start = site.run(["start"]);
+  assert.equal(start.status,0,start.stderr);
+  rmSync(site.envFile);
+  const stopped = site.run(["stop"]);
+  assert.equal(stopped.status,0,stopped.stderr);
+  const command = site.calls().at(-1);
+  assert.equal(command?.cwd,site.dir);
+  assert.ok(command?.args.includes("stop"));
+});
+
+test("maintenance rejects a workspace with an unrecognized configuration",platform,t => {
+  const site = fixture(t);
+  const start = site.run(["start"]);
+  assert.equal(start.status,0,start.stderr);
+  writeFileSync(join(site.dir,"supabase/config.json"),"{}");
+  const previous = site.calls();
+  const result = site.run(["stop"]);
+  assert.equal(result.status,1);
+  assert.match(result.stderr,/alternate configuration/);
+  assert.deepEqual(site.calls(),previous);
+});
+
+test("setup refuses a remote Docker context without invoking Supabase",platform,t => {
+  const site = fixture(t);
+  const result = site.run(["start"],{DEMO_TEST_DOCKER_ENDPOINT:"ssh://demo-fixture.invalid"});
+  assert.equal(result.status,1);
+  assert.match(result.stderr,/local.+runtime/i);
+  assert.deepEqual(site.calls(),[]);
+});

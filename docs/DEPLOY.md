@@ -7,11 +7,11 @@
 
 ## Run it locally
 
-1. Install Node 24, npm, and a Docker-compatible container runtime. Start the container runtime. Clone this GitHub repository and enter its root.
-2. Run `npm ci`, then `node scripts/local.mjs`. It starts local Supabase, seeds synthetic records, and writes the ignored `.env.local` without displaying keys. If you run several project stacks on one machine, stop the previous stack with `npm exec supabase -- stop` before starting this one. Each standalone demo uses ports 3000 and 54320–54324.
+1. Install Node 24, npm, and a local Docker-compatible container runtime. Start the runtime. Clone this GitHub repository into a separate demo checkout. From its root, use a clean shell with application and hosted provider variables unset.
+2. Run `npm ci`, then `node scripts/local.mjs`. It creates a disposable Supabase project for this checkout under the ignored `.supabase-demo/` directory, seeds fictional records, and writes the ignored `.env.local` without displaying keys. A new demo stack needs ports 55320–55324, 55327, and 55328 available. Move aside an older demo or hosted `.env.local` before setup and keep that installation's data in its original project.
 3. Run `npm run dev -- --hostname 127.0.0.1`. Visit `http://127.0.0.1:3000`, open the workspace, and sign in as `owner@example.test` with `LocalDemo-2026!`. These are local-only synthetic credentials. The sample vendor account is `vendor@example.test` with the same demo password.
 4. Run `npm run check`, `npm run test:db`, and `PLAYWRIGHT_CHROME=1 npm run test:e2e` with desktop Chrome installed. For Playwright Chromium instead, install it with `npx playwright install chromium` and use `npm run test:e2e`. The tests exercise real local Supabase and simulated providers.
-5. To reset a disposable local demo, run `npm run db:reset` and then `npm run demo:seed`. This resets the selected local application's database. Back up any demo edits you want first.
+5. To reset this checkout's disposable demo, run `npm run db:reset` and then `npm run demo:seed`. Save any demo edits you want to keep first. Run `npm run demo:stop` from this checkout to stop its dedicated stack, including after an interrupted setup.
 
 The demo uses a local mail viewer, local database, synthetic accounts, and simulated provider events. You'll see when a queued message is simulated and when a test checkout completes.
 
