@@ -4,9 +4,11 @@ import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
+import { pathToFileURL } from "node:url";
 
 const setup = resolve("scripts/local.mjs");
 const platform = {skip:process.platform === "win32"};
+const tsxLoader = import.meta.resolve("tsx");
 
 function fixture(t:TestContext) {
   const root = mkdtempSync(join(tmpdir(),"home-service-demo-test-"));
@@ -44,14 +46,15 @@ function fixture(t:TestContext) {
     }
   `);
   executable("npm","process.exitCode = 0;");
-  return {
-    root, dir, config, envFile:join(root,".env.local"),
-    run:(args:string[], overrides:Record<string,string> = {}) => spawnSync(process.execPath,[setup,...args],{
+  const runNode = (args:string[], overrides:Record<string,string> = {}) => spawnSync(process.execPath,args,{
       cwd:root,encoding:"utf8",env:{
         PATH:[bin,dirname(process.execPath),process.env.PATH ?? ""].join(delimiter),
         HOME:root, NODE_ENV:"test", DEMO_TEST_CALLS:calls, ...overrides,
       },
-    }),
+  });
+  return {
+    root, dir, config, envFile:join(root,".env.local"), runNode,
+    run:(args:string[],overrides?:Record<string,string>) => runNode([setup,...args],overrides),
     calls:():{cwd:string;args:string[]}[] => existsSync(calls) ? readFileSync(calls,"utf8").trim().split("\n").map(line => JSON.parse(line)) : [],
   };
 }
@@ -128,4 +131,52 @@ test("setup refuses a remote Docker context without invoking Supabase",platform,
   assert.equal(result.status,1);
   assert.match(result.stderr,/local.+runtime/i);
   assert.deepEqual(site.calls(),[]);
+});
+
+test("Playwright rejects an inherited hosted origin before starting its server",platform,t => {
+  const site = fixture(t);
+  const start = site.run(["start"]);
+  assert.equal(start.status,0,start.stderr);
+  const config = resolve("playwright.config.ts");
+  const refused = site.runNode(["--import",tsxLoader,config],{APP_URL:"https://demo-fixture.invalid"});
+  assert.equal(refused.status,1);
+  assert.match(refused.stderr,/Unset APP_URL/);
+  const content = `
+    const config = (await import(${JSON.stringify(pathToFileURL(config).href)})).default;
+    if (config.webServer.reuseExistingServer !== false || config.webServer.url ||
+        !config.webServer.wait.stdout.test("✓ Ready in 1s") ||
+        config.use.baseURL !== "http://127.0.0.1:3000") process.exitCode = 1;
+  `;
+  const safe = site.runNode(["--import",tsxLoader,"--input-type=module","-e",content]);
+  assert.equal(safe.status,0,safe.stderr);
+});
+
+for (const script of ["scripts/seed.ts","tests/database.test.ts"]) {
+  test(script + " rejects inherited Supabase settings before accessing fixtures",platform,t => {
+    const site = fixture(t);
+    const start = site.run(["start"]);
+    assert.equal(start.status,0,start.stderr);
+    const prior = site.calls();
+    const result = site.runNode(["--import",tsxLoader,resolve(script)],{
+      NEXT_PUBLIC_SUPABASE_URL:"https://demo-fixture.invalid",
+    });
+    assert.equal(result.status,1);
+    assert.match(result.stderr,/Unset NEXT_PUBLIC_SUPABASE_URL/);
+    assert.deepEqual(site.calls(),prior);
+  });
+}
+
+test("the app preload accepts only the connection reported by its demo stack",platform,t => {
+  const site = fixture(t);
+  const start = site.run(["start"]);
+  assert.equal(start.status,0,start.stderr);
+  const preload = pathToFileURL(resolve("scripts/demo-environment.mjs")).href;
+  const args = ["--import",preload,"-e",`
+    if (process.env.NEXT_PUBLIC_SUPABASE_URL !== "http://127.0.0.1:55321") process.exitCode = 2;
+  `];
+  const refused = site.runNode(args,{DEMO_TEST_KEY:"different-fixture-service"});
+  assert.equal(refused.status,1);
+  assert.match(refused.stderr,/credentials disagree/);
+  const safe = site.runNode(args);
+  assert.equal(safe.status,0,safe.stderr);
 });

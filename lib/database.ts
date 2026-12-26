@@ -1,3 +1,4 @@
+import { env } from "node:process";
 import { createClient } from "@supabase/supabase-js";
 import { AppError } from "./validation";
 
@@ -21,8 +22,9 @@ export function first<T>(data: T | T[]): NonNullable<T> {
 }
 
 export function publicConfig() {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+  // A dynamic lookup keeps Turbopack from freezing these server-side values at build time.
+  const url = Reflect.get(env,"NEXT_PUBLIC_SUPABASE_URL") as string | undefined;
+  const key = Reflect.get(env,"NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY") as string | undefined;
   if (!url || !key) throw new AppError("Set the Supabase URL and publishable key. See the deployment guide.",503,"CONFIG");
   return { url, key };
 }

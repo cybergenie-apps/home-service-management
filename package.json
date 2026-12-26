@@ -19,6 +19,7 @@
     "check": "npm run lint && npm run typecheck && npm test && npm run build",
     "db:start": "node scripts/local.mjs start",
     "db:reset": "node scripts/local.mjs reset",
+    "demo:dev": "node --import ./scripts/demo-environment.mjs node_modules/next/dist/bin/next dev --hostname 127.0.0.1 --port 3000",
     "demo:stop": "node scripts/local.mjs stop",
     "demo:seed": "tsx scripts/seed.ts",
     "owner:invite": "tsx scripts/invite-owner.ts"

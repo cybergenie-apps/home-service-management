@@ -27,7 +27,11 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
-      - run: npm run check
+      - name: Check with distinct build-time Supabase settings
+        run: npm run check
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: https://build-fixture.invalid
+          NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: synthetic-build-value
       - name: Start local Supabase and seed demo
         run: node scripts/local.mjs --ci
       - name: Verify demo isolation and reset the fixture
