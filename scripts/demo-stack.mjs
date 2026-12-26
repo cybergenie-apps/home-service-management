@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { cpSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { cpSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join, resolve } from "node:path";
 import { parseEnv } from "node:util";
@@ -8,15 +8,22 @@ import { parseEnv } from "node:util";
 const checkout = realpathSync(".");
 const workdir = join(checkout,".supabase-demo");
 const supabaseDir = join(workdir,"supabase");
-const projectId = "home-service-demo-" + createHash("sha256").update(checkout).digest("hex").slice(0,16);
-const databasePorts = [55320,55321,55322,55323,55324,55327,55328];
+const projectPrefix = "home-service-demo-" + createHash("sha256").update(checkout).digest("hex").slice(0,12) + "-";
+const corePorts = new Map([[54320,55320],[54321,55321],[54322,55322],[54323,55323],[54324,55324]]);
+const apiPort = corePorts.get(54321);
+const postgresPort = corePorts.get(54322);
+const analyticsPort = 55327;
+const inspectorPort = 55328;
+const databasePorts = [...corePorts.values(),analyticsPort,inspectorPort];
+const projectDeclaration = /^[ \t]*project_id[ \t]*=[ \t]*"([^"\r\n]+)"[ \t]*(?:#[^\r\n]*)?\r?$/m;
+const portDeclaration = /^([ \t]*(?:shadow_)?port[ \t]*=[ \t]*)(5432[0-4])([ \t]*(?:#[^\r\n]*)?\r?)$/gm;
 export const demoPort = 3000;
 const envFile = ".env.local";
+const connectionFile = join(workdir,"connection.sha256");
 const fixed = {
-  DEMO_PROJECT_ID:projectId,
   APP_URL:"http://127.0.0.1:" + demoPort,
   APP_TIMEZONE:"America/Los_Angeles",
-  NEXT_PUBLIC_SUPABASE_URL:"http://127.0.0.1:55321",
+  NEXT_PUBLIC_SUPABASE_URL:"http://127.0.0.1:" + apiPort,
   INTEGRATIONS_MODE:"demo",
   GOOGLE_SIGN_IN_ENABLED:"false",
   TWILIO_ACCOUNT_SID:"AC" + "0".repeat(32),
@@ -25,10 +32,23 @@ const fixed = {
 };
 const secretNames = ["APP_LINK_SECRET","CRON_SECRET","STRIPE_WEBHOOK_SECRET","TWILIO_AUTH_TOKEN"];
 const connectionNames = ["NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY","SUPABASE_SERVICE_ROLE_KEY"];
-const requiredNames = [...secretNames,...connectionNames];
+const requiredNames = ["DEMO_PROJECT_ID",...secretNames,...connectionNames];
 const knownNames = new Set([...Object.keys(fixed),...requiredNames]);
 const isolatedName = /^(?:APP_|NEXT_PUBLIC_SUPABASE_|SUPABASE_|STRIPE_|TWILIO_|RESEND_|DEMO_PROJECT_ID$|CRON_SECRET$|INTEGRATIONS_MODE$|GOOGLE_SIGN_IN_ENABLED$|VERCEL_ENV$)/;
 const imageRegistry = "SUPABASE_INTERNAL_IMAGE_REGISTRY";
+const connectionError = "The demo credentials disagree with this checkout's verified Supabase connection. Move the demo .env.local aside and retry node scripts/local.mjs.";
+
+function connectionHash(settings) {
+  const identity = [settings.DEMO_PROJECT_ID,...connectionNames.map(key => settings[key])];
+  return createHash("sha256").update(JSON.stringify(identity)).digest("hex");
+}
+
+function savedConnectionHash() {
+  if (!lstatSync(workdir,{throwIfNoEntry:false})?.isDirectory()) return;
+  const file = lstatSync(connectionFile,{throwIfNoEntry:false});
+  if (file && !file.isFile()) throw new Error("The demo workspace contains an unexpected connection file.");
+  if (file) return readFileSync(connectionFile,"utf8");
+}
 
 export function readDemoSettings(optional = false) {
   const file = lstatSync(envFile,{throwIfNoEntry:false});
@@ -38,6 +58,7 @@ export function readDemoSettings(optional = false) {
   if (file && (Object.keys(settings).some(key => !knownNames.has(key)) ||
     Object.entries(fixed).some(([key,value]) => settings[key] !== value) ||
     requiredNames.some(key => !settings[key]))) throw new Error(configError);
+  if (file && savedConnectionHash() !== connectionHash(settings)) throw new Error(connectionError);
   for (const [key,value] of Object.entries(process.env)) {
     if (key !== imageRegistry && isolatedName.test(key) && value !== settings[key]) {
       throw new Error("Unset " + key + " before running demo commands in this checkout.");
@@ -69,7 +90,7 @@ function localRuntime() {
   throw new Error("Select and start a local Docker-compatible runtime before running the demo.");
 }
 
-export function openDemoStack(prepare = false) {
+export function openDemoStack({prepare = false, projectId:expectedProject} = {}) {
   const runtime = localRuntime();
   for (const dir of [workdir,supabaseDir]) {
     if (prepare && !lstatSync(dir,{throwIfNoEntry:false})) mkdirSync(dir,{mode:0o700});
@@ -81,24 +102,47 @@ export function openDemoStack(prepare = false) {
   if (["config.json","config.jsonc",".temp/project-ref"].some(name => lstatSync(join(supabaseDir,name),{throwIfNoEntry:false}))) {
     throw new Error("The demo workspace contains an alternate configuration or a linked project.");
   }
-  const config = readFileSync("supabase/config.toml","utf8")
-    .replace(/^project_id = "[^"]+"$/m,'project_id = "' + projectId + '"')
-    .replace(/^((?:shadow_)?port = )5432([0-4])$/gm,(_,prefix,digit) => prefix + "5532" + digit) +
-    "\n[analytics]\nport = 55327\n\n[edge_runtime]\ninspector_port = 55328\n";
+  const template = readFileSync("supabase/config.toml","utf8");
+  const [header] = template.split(/^[ \t]*\[/m,1);
+  const matchedPorts = [...template.matchAll(portDeclaration)].map(match => match[2]);
+  if (!projectDeclaration.test(header) || matchedPorts.length !== corePorts.size ||
+    new Set(matchedPorts).size !== corePorts.size) {
+    throw new Error("The Supabase configuration template lacks the expected demo project or ports.");
+  }
   const path = join(supabaseDir,"config.toml");
-  if (prepare && !lstatSync(path,{throwIfNoEntry:false})) writeFileSync(path,config,{flag:"wx",mode:0o600});
-  if (!lstatSync(path,{throwIfNoEntry:false})?.isFile() || readFileSync(path,"utf8") !== config) {
-    throw new Error("The demo workspace configuration does not match this checkout.");
+  const file = lstatSync(path,{throwIfNoEntry:false});
+  const configError = "The demo workspace configuration does not match this checkout.";
+  if (file && !file.isFile()) throw new Error(configError);
+  if (!file && !prepare) throw new Error("Run node scripts/local.mjs to create this checkout's demo configuration.");
+  const current = file ? readFileSync(path,"utf8") : "";
+  const projectId = file ? projectDeclaration.exec(current)?.[1] : projectPrefix + randomBytes(8).toString("hex");
+  if (!projectId?.startsWith(projectPrefix) || !/^[0-9a-f]{16}$/.test(projectId.slice(projectPrefix.length))) {
+    throw new Error(configError);
   }
-  if (prepare) {
-    const migrations = join(supabaseDir,"migrations");
-    const existing = lstatSync(migrations,{throwIfNoEntry:false});
-    if (existing && (!existing.isDirectory() || readdirSync(migrations,{withFileTypes:true}).some(entry => !entry.isFile()))) {
-      throw new Error("Unexpected files in the demo migration directory.");
-    }
-    cpSync("supabase/migrations",migrations,{recursive:true});
+  if (expectedProject && expectedProject !== projectId) throw new Error(connectionError);
+  const config = template.replace(projectDeclaration,'project_id = "' + projectId + '"')
+    .replace(portDeclaration,(_,prefix,port,suffix) => prefix + corePorts.get(Number(port)) + suffix) +
+    "\n[analytics]\nport = " + analyticsPort + "\n\n[edge_runtime]\ninspector_port = " + inspectorPort + "\n";
+  if (!file) writeFileSync(path,config,{flag:"wx",mode:0o600});
+  else if (current !== config) throw new Error(configError);
+  return {runtime,projectId};
+}
+
+export function syncDemoMigrations() {
+  const source = "supabase/migrations";
+  const migrations = join(supabaseDir,"migrations");
+  const directory = lstatSync(migrations,{throwIfNoEntry:false});
+  const migrationError = "Unexpected files in the demo migration directory.";
+  if (directory && !directory.isDirectory()) throw new Error(migrationError);
+  if (!lstatSync(source,{throwIfNoEntry:false})?.isDirectory()) throw new Error("The checkout's Supabase migrations directory is missing or invalid.");
+  const existing = directory ? readdirSync(migrations,{withFileTypes:true}) : [];
+  const current = readdirSync(source,{withFileTypes:true});
+  if ([...existing,...current].some(entry => !entry.isFile())) throw new Error(migrationError);
+  const names = new Set(current.map(entry => entry.name));
+  cpSync(source,migrations,{recursive:true});
+  for (const entry of existing) {
+    if (!names.has(entry.name)) rmSync(join(migrations,entry.name),{force:true});
   }
-  return runtime;
 }
 
 export function runSupabase(args, optional = false) {
@@ -116,7 +160,7 @@ export function runSupabase(args, optional = false) {
   throw new Error("Local Supabase " + args[0] + " failed. Check the demo runtime and ports. " + details);
 }
 
-export function stackSettings(runtime, optional = false) {
+export function stackSettings({runtime,projectId}, optional = false) {
   const output = runSupabase(["status","-o","env"],optional);
   if (output === undefined) return;
   const values = parseEnv(output);
@@ -129,17 +173,17 @@ export function stackSettings(runtime, optional = false) {
     return binding.status === 0 && binding.stdout.split(/\r?\n/).some(line =>
       line.endsWith(" -> 127.0.0.1:" + port) || line.endsWith(" -> 0.0.0.0:" + port));
   };
-  if (!/^http:\/\/(?:127\.0\.0\.1|localhost):55321$/.test(api ?? "") || !publicKey || !serviceKey ||
-    !db || !["127.0.0.1","localhost"].includes(db.hostname) || db.port !== "55322" ||
-    !ownsPort("kong",55321) || !ownsPort("db",55322)) {
+  if (![fixed.NEXT_PUBLIC_SUPABASE_URL,"http://localhost:" + apiPort].includes(api) || !publicKey || !serviceKey ||
+    !db || !["127.0.0.1","localhost"].includes(db.hostname) || db.port !== String(postgresPort) ||
+    !ownsPort("kong",apiPort) || !ownsPort("db",postgresPort)) {
     throw new Error("Supabase status does not match the owned demo services. Run npm run demo:stop and set up the demo again.");
   }
-  return {NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY:publicKey,SUPABASE_SERVICE_ROLE_KEY:serviceKey};
+  return {DEMO_PROJECT_ID:projectId,NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY:publicKey,SUPABASE_SERVICE_ROLE_KEY:serviceKey};
 }
 
 export function verifySettings(settings, connection) {
   if (settings.DEMO_PROJECT_ID && Object.entries(connection).some(([key,value]) => settings[key] !== value)) {
-    throw new Error("The demo credentials disagree with this checkout's local Supabase status.");
+    throw new Error(connectionError);
   }
   return {...settings,...fixed,...connection};
 }
@@ -149,6 +193,10 @@ export function writeDemoSettings(connection) {
     (key === "STRIPE_WEBHOOK_SECRET" ? "whsec_local_" : "") + randomBytes(32).toString("hex"),
   ]));
   const settings = {...fixed,...connection,...secrets};
+  const hash = connectionHash(settings);
+  const saved = savedConnectionHash();
+  if (saved === undefined) writeFileSync(connectionFile,hash,{flag:"wx",mode:0o600});
+  else if (saved !== hash) throw new Error(connectionError);
   writeFileSync(envFile,Object.entries(settings).map(([key,value]) => key+"="+value+"\n").join(""),{flag:"wx",mode:0o600});
   return settings;
 }

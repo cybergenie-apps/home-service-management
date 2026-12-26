@@ -34,7 +34,7 @@ jobs:
           NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: synthetic-build-value
       - name: Start local Supabase and seed demo
         run: node scripts/local.mjs --ci
-      - name: Verify demo isolation and reset the fixture
+      - name: Refuse a second demo on the same ports
         run: |
           demo_peer=$(mktemp -d)
           trap 'rm -rf "$demo_peer"' EXIT
@@ -45,9 +45,11 @@ jobs:
             exit 1
           fi
           grep -Eq '^Demo port [0-9]+ is unavailable\.' "$demo_peer/setup.log"
+      - run: npm run test:db
+      - name: Reset and reseed the owned demo
+        run: |
           npm run db:reset
           npm run demo:seed
-      - run: npm run test:db
       - name: Verify browser journeys in hosted runner Chrome
         run: npm run test:e2e
         env:

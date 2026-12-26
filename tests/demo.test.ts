@@ -29,8 +29,10 @@ function fixture(t:TestContext) {
   executable("supabase",`
     const fs = require("node:fs");
     const args = process.argv.slice(2);
-    fs.appendFileSync(process.env.DEMO_TEST_CALLS, JSON.stringify({cwd:process.cwd(),args}) + "\\n");
+    const migrations = args.includes("reset") ? fs.readdirSync("supabase/migrations") : undefined;
+    fs.appendFileSync(process.env.DEMO_TEST_CALLS, JSON.stringify({cwd:process.cwd(),args,migrations}) + "\\n");
     if (args.includes("status")) {
+      if (process.env.DEMO_TEST_STOPPED === "1") process.exit(1);
       console.log('API_URL="http://127.0.0.1:55321"');
       console.log('DB_URL="postgresql://localhost:55322/postgres"');
       console.log('PUBLISHABLE_KEY="fixture-publishable"');
@@ -55,7 +57,8 @@ function fixture(t:TestContext) {
   return {
     root, dir, config, envFile:join(root,".env.local"), runNode,
     run:(args:string[],overrides?:Record<string,string>) => runNode([setup,...args],overrides),
-    calls:():{cwd:string;args:string[]}[] => existsSync(calls) ? readFileSync(calls,"utf8").trim().split("\n").map(line => JSON.parse(line)) : [],
+    calls:():{cwd:string;args:string[];migrations?:string[]}[] =>
+      existsSync(calls) ? readFileSync(calls,"utf8").trim().split("\n").map(line => JSON.parse(line)) : [],
   };
 }
 
@@ -87,6 +90,44 @@ test("setup refuses inherited hosted settings before running Supabase",platform,
   assert.deepEqual(site.calls(),[]);
 });
 
+test("a new demo at the same checkout path gets a fresh project identity",platform,t => {
+  const site = fixture(t);
+  const config = join(site.dir,"supabase/config.toml");
+  const start = () => {
+    const result = site.run(["start"]);
+    assert.equal(result.status,0,result.stderr);
+    return readFileSync(config,"utf8");
+  };
+  const original = start();
+  assert.equal(start(),original);
+  rmSync(site.dir,{recursive:true});
+  rmSync(site.envFile);
+  assert.notEqual(start(),original);
+});
+
+test("setup rejects a template without all expected local port declarations",platform,t => {
+  const site = fixture(t);
+  const config = readFileSync(site.config,"utf8").replace("port = 54321","port = 54221");
+  writeFileSync(site.config,config);
+  const result = site.run(["start"]);
+  assert.equal(result.status,1);
+  assert.match(result.stderr,/demo.+(?:configuration|ports)/i);
+  assert.deepEqual(site.calls(),[]);
+});
+
+test("setup rejects changed credentials before restarting an owned demo",platform,t => {
+  const site = fixture(t);
+  const start = site.run(["start"]);
+  assert.equal(start.status,0,start.stderr);
+  const modified = readFileSync(site.envFile,"utf8").replace("fixture-service","modified-fixture-service");
+  writeFileSync(site.envFile,modified);
+  const previous = site.calls();
+  const result = site.run(["start"],{DEMO_TEST_STOPPED:"1"});
+  assert.equal(result.status,1);
+  assert.match(result.stderr,/credentials disagree/i);
+  assert.deepEqual(site.calls(),previous);
+});
+
 test("reset verifies the current demo credentials and requests a local reset",platform,t => {
   const site = fixture(t);
   const start = site.run(["start"]);
@@ -99,6 +140,19 @@ test("reset verifies the current demo credentials and requests a local reset",pl
   const command = site.calls().find(call => call.args.includes("reset"));
   assert.equal(command?.cwd,site.dir);
   assert.ok(command?.args.includes("--local"));
+});
+
+test("reset uses the current checkout migration set",platform,t => {
+  const site = fixture(t);
+  const start = site.run(["start"]);
+  assert.equal(start.status,0,start.stderr);
+  const source = join(site.root,"supabase/migrations");
+  const current = "20261226000001_fixture.sql";
+  rmSync(join(source,"20261226000000_fixture.sql"));
+  writeFileSync(join(source,current),"-- updated synthetic migration\n");
+  const reset = site.run(["reset"]);
+  assert.equal(reset.status,0,reset.stderr);
+  assert.deepEqual(site.calls().find(call => call.args.includes("reset"))?.migrations,[current]);
 });
 
 test("stop targets the checkout's stack without requiring a generated environment",platform,t => {
