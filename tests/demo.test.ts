@@ -45,6 +45,9 @@ function fixture(t:TestContext,runtime = "docker") {
   executable(runtime,`
     const [command,name] = process.argv.slice(2);
     if (command === "port") {
+      const config = require("node:fs").readFileSync(".supabase-demo/supabase/config.toml","utf8");
+      const project = /^project_id = "([^"]+)"$/m.exec(config)[1].slice(0,40);
+      if (name !== "supabase_kong_" + project && name !== "supabase_db_" + project) process.exit(1);
       if (process.env.DEMO_TEST_PORT_HOST && process.env.CONTAINER_HOST !== process.env.DEMO_TEST_PORT_HOST) process.exit(1);
       console.log(name.startsWith("supabase_kong_") ? "8000/tcp -> 0.0.0.0:55321" : "5432/tcp -> 0.0.0.0:55322");
     } else if (command === "system") {

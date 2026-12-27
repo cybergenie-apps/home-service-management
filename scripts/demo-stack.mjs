@@ -8,7 +8,8 @@ import { parseEnv } from "node:util";
 const checkout = realpathSync(".");
 const workdir = join(checkout,".supabase-demo");
 const supabaseDir = join(workdir,"supabase");
-const projectPrefix = "home-service-demo-" + createHash("sha256").update(checkout).digest("hex").slice(0,12) + "-";
+// Supabase CLI caps the complete project ID at 40 characters when naming containers.
+const projectPrefix = "home-demo-" + createHash("sha256").update(checkout).digest("hex").slice(0,12) + "-";
 const corePorts = new Map([[54320,55320],[54321,55321],[54322,55322],[54323,55323],[54324,55324]]);
 const apiPort = corePorts.get(54321);
 const postgresPort = corePorts.get(54322);

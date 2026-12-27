@@ -7,7 +7,9 @@
 
 ## Run it locally
 
-Use a macOS or Linux shell for these commands. The Docker profile used by CI runs on Ubuntu. For Podman, start the local API service and use `DOCKER_HOST` to select its Unix socket. Clear any `CONTAINER_HOST` or `CONTAINER_CONNECTION` settings that select a different endpoint. [Podman API service](https://docs.podman.io/en/latest/markdown/podman-system-service.1.html)
+Use a macOS or Linux shell for these commands. The Docker profile used by CI runs on Ubuntu. When `docker` is available, the demo uses its current local Unix socket as reported by `docker context inspect`.
+
+For direct Podman setup without the `docker` command, start the local API service and use `DOCKER_HOST` to select its Unix socket. Clear any `CONTAINER_HOST` or `CONTAINER_CONNECTION` settings that select a different endpoint. [Podman API service](https://docs.podman.io/en/latest/markdown/podman-system-service.1.html)
 
 1. Install Node 24, npm, and a local Docker-compatible container runtime. Start the runtime. Clone this GitHub repository into a separate demo checkout. From its root, use a clean shell with application, hosted provider, and HTTP proxy variables unset.
 2. Run `npm ci`, then `node scripts/local.mjs`. It creates a disposable Supabase project for this checkout under the ignored `.supabase-demo/` directory, seeds fictional records, and writes the ignored `.env.local` without displaying keys. A new demo stack needs ports 55320–55324, 55327, and 55328 available. Move aside an older demo or hosted `.env.local` before setup and keep that installation's data in its original project.
