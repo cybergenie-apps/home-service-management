@@ -1,12 +1,10 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { loadEnvFile } from "node:process";
-import { admin, integrationsMode, must } from "../lib/database";
+import "./demo-environment.mjs";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { admin, must } from "../lib/database";
 import { definition, prepareRecord, writePrepared } from "../lib/records";
 import { stableUuid } from "../lib/operations";
 import type { AppRecord, Profile, RecordDraft } from "../lib/model";
 
-if (existsSync(".env.local")) loadEnvFile(".env.local");
-if (integrationsMode() !== "demo") throw new Error("The seed script only runs with local demo integrations.");
 const db = admin();
 const ids:Record<string,string> = {};
 const password = "LocalDemo-2026!";

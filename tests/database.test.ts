@@ -1,14 +1,12 @@
+import "../scripts/demo-environment.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { loadEnvFile } from "node:process";
 import { createClient } from "@supabase/supabase-js";
-import { admin, first, integrationsMode, must, publicConfig } from "../lib/database";
+import { admin, first, must, publicConfig } from "../lib/database";
 import { definition } from "../lib/definition";
 import type { AppRecord, Charge } from "../lib/model";
 
-loadEnvFile(".env.local");
-assert.equal(integrationsMode(),"demo","Tests require a loopback database with synthetic data.");
 const fixture = JSON.parse(readFileSync("artifacts/demo.json","utf8")) as {
   ids:Record<string,string>;ownerEmail:string;guestEmail:string;scopedEmail:string;password:string;
   unusedAt:string;unusedEnd:string;

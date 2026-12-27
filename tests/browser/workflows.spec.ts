@@ -96,6 +96,18 @@ test("operator workspace and public flow render on desktop and mobile",async ({p
   expect(consoleErrors).toEqual([]);
 });
 
+test("search indexing follows public and private route visibility",async ({request}) => {
+  const publicRoutes = ["/", "/request", "/request?mode=request"];
+  const privateRoutes = ["/sign-in", "/sign-in?expired=1", "/workspace", "/workspace/print", "/portal/audit-unavailable-link"];
+  for (const path of [...publicRoutes,...privateRoutes]) {
+    const response = await request.get(path,{headers:{"User-Agent":"Googlebot"},maxRedirects:0});
+    expect(response.status(),path).toBe(200);
+    const robotsMeta = (await response.text()).match(/<meta name="robots" content="([^"]*)"/i)?.[1] ?? "";
+    const directives = robotsMeta+" "+(response.headers()["x-robots-tag"] ?? "");
+    expect(/\bnoindex\b/i.test(directives),path).toBe(privateRoutes.includes(path));
+  }
+});
+
 test("basic CSV preview, repeatable imports, and export through operator API",async ({page}) => {
   await signIn(page);
   const csv = 'import_key,title,email,notes\nfixture_csv,"Import QA Contact",import-qa@example.test,"Test, with punctuation"';
@@ -381,6 +393,7 @@ testWithGuest("overpayment is allocated once and the recipient opens the origina
   await guest.goto(issued);
   await expect(guest.getByRole("heading",{name:/Synthetic credit invoice/})).toBeVisible();
   await expect(guest.getByText("Document as issued")).toBeVisible();
+  await expect(guest.locator('meta[name="robots"]')).toHaveAttribute("content",/\bnoindex\b/);
   await expect(guest.getByRole("link",{name:"Workspace"})).toHaveCount(0);
   await guest.screenshot({path:"artifacts/issued-document.png",animations:"disabled",fullPage:true});
   await guest.goto(live);
