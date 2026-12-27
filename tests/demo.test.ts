@@ -10,7 +10,7 @@ const setup = resolve("scripts/local.mjs");
 const platform = {skip:process.platform === "win32"};
 const tsxLoader = import.meta.resolve("tsx");
 
-function fixture(t:TestContext) {
+function fixture(t:TestContext,runtime = "docker") {
   const root = mkdtempSync(join(tmpdir(),"home-service-demo-test-"));
   t.after(() => rmSync(root,{recursive:true,force:true}));
   const bin = join(root,"node_modules/.bin");
@@ -30,7 +30,9 @@ function fixture(t:TestContext) {
     const fs = require("node:fs");
     const args = process.argv.slice(2);
     const migrations = args.includes("reset") ? fs.readdirSync("supabase/migrations") : undefined;
-    fs.appendFileSync(process.env.DEMO_TEST_CALLS, JSON.stringify({cwd:process.cwd(),args,migrations}) + "\\n");
+    fs.appendFileSync(process.env.DEMO_TEST_CALLS, JSON.stringify({
+      cwd:process.cwd(),args,migrations,host:process.env.DOCKER_HOST,context:process.env.DOCKER_CONTEXT,
+    }) + "\\n");
     if (args.includes("status")) {
       if (process.env.DEMO_TEST_STOPPED === "1") process.exit(1);
       console.log('API_URL="http://127.0.0.1:55321"');
@@ -39,10 +41,12 @@ function fixture(t:TestContext) {
       console.log('SECRET_KEY="' + (process.env.DEMO_TEST_KEY || "fixture-service") + '"');
     }
   `);
-  executable("docker",`
+  executable(runtime,`
     const [command,name] = process.argv.slice(2);
     if (command === "port") {
       console.log(name.startsWith("supabase_kong_") ? "8000/tcp -> 0.0.0.0:55321" : "5432/tcp -> 0.0.0.0:55322");
+    } else if (command === "system") {
+      console.log(JSON.stringify([{URI:"unix:///tmp/demo-test-podman.sock",Default:true}]));
     } else {
       console.log(process.env.DEMO_TEST_DOCKER_ENDPOINT || "unix:///tmp/demo-test-docker.sock");
     }
@@ -50,14 +54,14 @@ function fixture(t:TestContext) {
   executable("npm","process.exitCode = 0;");
   const runNode = (args:string[], overrides:Record<string,string> = {}) => spawnSync(process.execPath,args,{
       cwd:root,encoding:"utf8",env:{
-        PATH:[bin,dirname(process.execPath),process.env.PATH ?? ""].join(delimiter),
+        PATH:[bin,dirname(process.execPath)].join(delimiter),
         HOME:root, NODE_ENV:"test", DEMO_TEST_CALLS:calls, ...overrides,
       },
   });
   return {
     root, dir, config, envFile:join(root,".env.local"), runNode,
     run:(args:string[],overrides?:Record<string,string>) => runNode([setup,...args],overrides),
-    calls:():{cwd:string;args:string[];migrations?:string[]}[] =>
+    calls:():{cwd:string;args:string[];migrations?:string[];host?:string;context?:string}[] =>
       existsSync(calls) ? readFileSync(calls,"utf8").trim().split("\n").map(line => JSON.parse(line)) : [],
   };
 }
@@ -69,9 +73,9 @@ test("setup gives each checkout a distinct Supabase project and uses its generat
   const ids = [left,right].map(site => {
     const result = site.run(["start"]);
     assert.equal(result.status,0,result.stderr);
-    const start = site.calls().find(call => call.args.includes("start"));
-    assert.equal(start?.cwd,site.dir);
-    assert.ok(start?.args.includes("--workdir") && start.args.includes(site.dir));
+    const status = site.calls().find(call => call.args.includes("status"));
+    assert.equal(status?.cwd,site.dir);
+    assert.ok(status?.args.includes("--workdir") && status.args.includes(site.dir));
     assert.equal(readFileSync(site.config,"utf8"),canonical);
     assert.ok(existsSync(join(site.dir,"supabase/migrations/20261226000000_fixture.sql")));
     const generated = readFileSync(join(site.dir,"supabase/config.toml"),"utf8");
@@ -128,6 +132,25 @@ test("setup rejects changed credentials before restarting an owned demo",platfor
   assert.deepEqual(site.calls(),previous);
 });
 
+test("setup reuses a verified running demo without launching it again",platform,t => {
+  const site = fixture(t);
+  const result = site.run(["start"]);
+  assert.equal(result.status,0,result.stderr);
+  assert.ok(!site.calls().some(call => call.args.includes("start")));
+});
+
+test("setup checks the saved connection even without an environment file",platform,t => {
+  const site = fixture(t);
+  const start = site.run(["start"]);
+  assert.equal(start.status,0,start.stderr);
+  rmSync(site.envFile);
+  const count = site.calls().length;
+  const result = site.run(["start"],{DEMO_TEST_KEY:"different-fixture-service"});
+  assert.equal(result.status,1);
+  assert.match(result.stderr,/npm run demo:stop/);
+  assert.ok(!site.calls().slice(count).some(call => call.args.includes("start")));
+});
+
 test("reset verifies the current demo credentials and requests a local reset",platform,t => {
   const site = fixture(t);
   const start = site.run(["start"]);
@@ -155,16 +178,20 @@ test("reset uses the current checkout migration set",platform,t => {
   assert.deepEqual(site.calls().find(call => call.args.includes("reset"))?.migrations,[current]);
 });
 
-test("stop targets the checkout's stack without requiring a generated environment",platform,t => {
+test("stop targets the checkout's stack after the template changes and without an environment",platform,t => {
   const site = fixture(t);
   const start = site.run(["start"]);
   assert.equal(start.status,0,start.stderr);
   rmSync(site.envFile);
+  const config = readFileSync(join(site.dir,"supabase/config.toml"),"utf8");
+  const id = /^project_id = "([^"]+)"$/m.exec(config)?.[1];
+  writeFileSync(site.config,readFileSync(site.config,"utf8")+"\n# changed template\n");
   const stopped = site.run(["stop"]);
   assert.equal(stopped.status,0,stopped.stderr);
   const command = site.calls().at(-1);
   assert.equal(command?.cwd,site.dir);
-  assert.ok(command?.args.includes("stop"));
+  assert.ok(id);
+  assert.deepEqual(command?.args.slice(-3),["stop","--project-id",id]);
 });
 
 test("maintenance rejects a workspace with an unrecognized configuration",platform,t => {
@@ -185,6 +212,40 @@ test("setup refuses a remote Docker context without invoking Supabase",platform,
   assert.equal(result.status,1);
   assert.match(result.stderr,/local.+runtime/i);
   assert.deepEqual(site.calls(),[]);
+});
+
+test("setup pins Supabase to the verified Docker socket",platform,t => {
+  const site = fixture(t);
+  const result = site.run(["start"],{DOCKER_CONTEXT:"fixture-local"});
+  assert.equal(result.status,0,result.stderr);
+  assert.ok(site.calls().length);
+  assert.ok(site.calls().every(call => call.host === "unix:///tmp/demo-test-docker.sock" && !call.context));
+});
+
+test("setup refuses inconsistent or nonlocal runtime overrides",platform,t => {
+  const cases = [
+    {runtime:"docker",host:"unix:///tmp/demo-other.sock"},
+    {runtime:"podman",host:"tcp://remote-fixture.invalid:2375"},
+  ];
+  for (const {runtime,host} of cases) {
+    const site = fixture(t,runtime);
+    const result = site.run(["start"],{DOCKER_HOST:host});
+    assert.equal(result.status,1);
+    assert.match(result.stderr,/local.+runtime/i);
+    assert.deepEqual(site.calls(),[]);
+  }
+});
+
+test("the demo launcher refuses inherited proxy routing",platform,t => {
+  const site = fixture(t);
+  const start = site.run(["start"]);
+  assert.equal(start.status,0,start.stderr);
+  const count = site.calls().length;
+  const preload = pathToFileURL(resolve("scripts/demo-environment.mjs")).href;
+  const result = site.runNode(["--import",preload,"-e",""],{HTTP_PROXY:"http://proxy-fixture.invalid:8118"});
+  assert.equal(result.status,1);
+  assert.match(result.stderr,/Unset HTTP_PROXY/);
+  assert.equal(site.calls().length,count);
 });
 
 test("Playwright rejects an inherited hosted origin before starting its server",platform,t => {

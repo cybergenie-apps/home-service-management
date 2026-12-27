@@ -6,26 +6,28 @@ import {
 
 async function run(command) {
   if (command === "stop") {
-    openDemoStack();
-    runSupabase(["stop"]);
+    const stack = openDemoStack({stopping:true});
+    runSupabase(stack,["stop","--project-id",stack.projectId]);
     console.log("Stopped this checkout's demo stack.");
     return;
   }
   const starting = command !== "reset";
   const settings = readDemoSettings(starting);
   const stack = openDemoStack({prepare:starting,projectId:settings.DEMO_PROJECT_ID});
-  const running = stackSettings(stack,starting);
-  if (running) verifySettings(settings,running);
+  let connection = stackSettings(stack,starting);
+  if (connection) verifySettings(settings,connection);
   else await assertDemoPortsFree();
   syncDemoMigrations();
   if (!starting) {
-    runSupabase(["db","reset","--local"]);
+    runSupabase(stack,["db","reset","--local"]);
     console.log("Reset this checkout's demo database. Run npm run demo:seed to add the fictional data.");
     return;
   }
-  const excluded = "studio,imgproxy,postgres-meta,realtime,edge-runtime,logflare,vector,supavisor";
-  runSupabase(command === "--ci" ? ["start","--exclude",excluded] : ["start"]);
-  const connection = stackSettings(stack);
+  if (!connection) {
+    const excluded = "studio,imgproxy,postgres-meta,realtime,edge-runtime,logflare,vector,supavisor";
+    runSupabase(stack,command === "--ci" ? ["start","--exclude",excluded] : ["start"]);
+    connection = stackSettings(stack);
+  }
   const environment = settings.DEMO_PROJECT_ID ? verifySettings(settings,connection) : writeDemoSettings(connection);
   if (command !== "start") {
     const seed = spawnSync("npm",["run","demo:seed"],{stdio:"inherit",env:{...process.env,...environment}});

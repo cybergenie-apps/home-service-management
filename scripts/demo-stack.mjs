@@ -35,8 +35,10 @@ const connectionNames = ["NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY","SUPABASE_SERVIC
 const requiredNames = ["DEMO_PROJECT_ID",...secretNames,...connectionNames];
 const knownNames = new Set([...Object.keys(fixed),...requiredNames]);
 const isolatedName = /^(?:APP_|NEXT_PUBLIC_SUPABASE_|SUPABASE_|STRIPE_|TWILIO_|RESEND_|DEMO_PROJECT_ID$|CRON_SECRET$|INTEGRATIONS_MODE$|GOOGLE_SIGN_IN_ENABLED$|VERCEL_ENV$)/;
+const proxyName = /^(?:https?|all)_proxy$/i;
 const imageRegistry = "SUPABASE_INTERNAL_IMAGE_REGISTRY";
 const connectionError = "The demo credentials disagree with this checkout's verified Supabase connection. Move the demo .env.local aside and retry node scripts/local.mjs.";
+const connectionChanged = "The demo credentials disagree with the saved Supabase connection. Run npm run demo:stop, then set up a fresh demo checkout.";
 
 function connectionHash(settings) {
   const identity = [settings.DEMO_PROJECT_ID,...connectionNames.map(key => settings[key])];
@@ -60,7 +62,7 @@ export function readDemoSettings(optional = false) {
     requiredNames.some(key => !settings[key]))) throw new Error(configError);
   if (file && savedConnectionHash() !== connectionHash(settings)) throw new Error(connectionError);
   for (const [key,value] of Object.entries(process.env)) {
-    if (key !== imageRegistry && isolatedName.test(key) && value !== settings[key]) {
+    if ((key !== imageRegistry && isolatedName.test(key) && value !== settings[key]) || (value && proxyName.test(key))) {
       throw new Error("Unset " + key + " before running demo commands in this checkout.");
     }
   }
@@ -68,11 +70,16 @@ export function readDemoSettings(optional = false) {
 }
 
 function localRuntime() {
+  const runtimeError = "Select and start a local Docker-compatible runtime with a single local endpoint before running the demo.";
+  const host = process.env.DOCKER_HOST;
+  if (host && !host.startsWith("unix:///")) throw new Error(runtimeError);
   const options = {encoding:"utf8"};
   const docker = spawnSync("docker",["context","inspect","--format","{{.Endpoints.docker.Host}}"],options);
   if (!docker.error || docker.error.code !== "ENOENT") {
-    if (docker.status === 0 && docker.stdout.trim().startsWith("unix:///") &&
-      (!process.env.DOCKER_HOST || process.env.DOCKER_HOST.startsWith("unix:///"))) return "docker";
+    const endpoint = docker.stdout?.trim();
+    if (docker.status === 0 && endpoint?.startsWith("unix:///") && (!host || host === endpoint)) {
+      return {command:"docker",env:{DOCKER_HOST:endpoint,DOCKER_CONTEXT:"",CONTAINER_HOST:"",CONTAINER_CONNECTION:""}};
+    }
   } else {
     const podman = spawnSync("podman",["system","connection","list","--format","json"],options);
     if (podman.status === 0) {
@@ -82,15 +89,17 @@ function localRuntime() {
         const selected = connections.find(item => process.env.CONTAINER_CONNECTION ?
           item.Name === process.env.CONTAINER_CONNECTION : item.Default);
         const addresses = [process.env.CONTAINER_HOST,selected?.URI].filter(Boolean);
-        if ((!process.env.CONTAINER_CONNECTION || selected) && addresses.every(address =>
-          address.startsWith("unix:///") || /^ssh:\/\/(?:[^/@]+@)?(?:127\.0\.0\.1|localhost):\d+(?:\/|$)/.test(address))) return "podman";
+        if ((!process.env.CONTAINER_CONNECTION || selected) && (!host || host === addresses[0]) && addresses.every(address =>
+          address.startsWith("unix:///") || /^ssh:\/\/(?:[^/@]+@)?(?:127\.0\.0\.1|localhost):\d+(?:\/|$)/.test(address))) {
+          return {command:"podman",env:{DOCKER_CONTEXT:""}};
+        }
       }
     }
   }
-  throw new Error("Select and start a local Docker-compatible runtime before running the demo.");
+  throw new Error(runtimeError);
 }
 
-export function openDemoStack({prepare = false, projectId:expectedProject} = {}) {
+export function openDemoStack({prepare = false, projectId:expectedProject, stopping = false} = {}) {
   const runtime = localRuntime();
   for (const dir of [workdir,supabaseDir]) {
     if (prepare && !lstatSync(dir,{throwIfNoEntry:false})) mkdirSync(dir,{mode:0o700});
@@ -102,6 +111,19 @@ export function openDemoStack({prepare = false, projectId:expectedProject} = {})
   if (["config.json","config.jsonc",".temp/project-ref"].some(name => lstatSync(join(supabaseDir,name),{throwIfNoEntry:false}))) {
     throw new Error("The demo workspace contains an alternate configuration or a linked project.");
   }
+  const path = join(supabaseDir,"config.toml");
+  const file = lstatSync(path,{throwIfNoEntry:false});
+  const configError = "The demo workspace configuration does not match this checkout.";
+  if (file && !file.isFile()) throw new Error(configError);
+  if (!file && !prepare) throw new Error("Run node scripts/local.mjs to create this checkout's demo configuration.");
+  const current = file ? readFileSync(path,"utf8") : "";
+  const [currentHeader] = current.split(/^[ \t]*\[/m,1);
+  const projectId = file ? projectDeclaration.exec(currentHeader)?.[1] : projectPrefix + randomBytes(8).toString("hex");
+  if (!projectId?.startsWith(projectPrefix) || !/^[0-9a-f]{16}$/.test(projectId.slice(projectPrefix.length))) {
+    throw new Error(configError);
+  }
+  if (expectedProject && expectedProject !== projectId) throw new Error(connectionError);
+  if (stopping) return {runtime,projectId};
   const template = readFileSync("supabase/config.toml","utf8");
   const [header] = template.split(/^[ \t]*\[/m,1);
   const matchedPorts = [...template.matchAll(portDeclaration)].map(match => match[2]);
@@ -109,17 +131,6 @@ export function openDemoStack({prepare = false, projectId:expectedProject} = {})
     new Set(matchedPorts).size !== corePorts.size) {
     throw new Error("The Supabase configuration template lacks the expected demo project or ports.");
   }
-  const path = join(supabaseDir,"config.toml");
-  const file = lstatSync(path,{throwIfNoEntry:false});
-  const configError = "The demo workspace configuration does not match this checkout.";
-  if (file && !file.isFile()) throw new Error(configError);
-  if (!file && !prepare) throw new Error("Run node scripts/local.mjs to create this checkout's demo configuration.");
-  const current = file ? readFileSync(path,"utf8") : "";
-  const projectId = file ? projectDeclaration.exec(current)?.[1] : projectPrefix + randomBytes(8).toString("hex");
-  if (!projectId?.startsWith(projectPrefix) || !/^[0-9a-f]{16}$/.test(projectId.slice(projectPrefix.length))) {
-    throw new Error(configError);
-  }
-  if (expectedProject && expectedProject !== projectId) throw new Error(connectionError);
   const config = template.replace(projectDeclaration,'project_id = "' + projectId + '"')
     .replace(portDeclaration,(_,prefix,port,suffix) => prefix + corePorts.get(Number(port)) + suffix) +
     "\n[analytics]\nport = " + analyticsPort + "\n\n[edge_runtime]\ninspector_port = " + inspectorPort + "\n";
@@ -145,12 +156,16 @@ export function syncDemoMigrations() {
   }
 }
 
-export function runSupabase(args, optional = false) {
+function runtimeEnv(runtime) {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !isolatedName.test(key) && !proxyName.test(key)));
+  return {...env,...runtime.env,[imageRegistry]:process.env[imageRegistry] || "ghcr.io"};
+}
+
+export function runSupabase({runtime}, args, optional = false) {
   const executable = resolve("node_modules/.bin",process.platform === "win32" ? "supabase.cmd" : "supabase");
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !isolatedName.test(key)));
   const result = spawnSync(executable,["--workdir",workdir,...args],{
     cwd:workdir,encoding:"utf8",maxBuffer:4*1024*1024,
-    env:{...env,[imageRegistry]:process.env[imageRegistry] || "ghcr.io"},
+    env:runtimeEnv(runtime),
   });
   if (result.status === 0) return result.stdout;
   if (optional) return undefined;
@@ -161,7 +176,7 @@ export function runSupabase(args, optional = false) {
 }
 
 export function stackSettings({runtime,projectId}, optional = false) {
-  const output = runSupabase(["status","-o","env"],optional);
+  const output = runSupabase({runtime},["status","-o","env"],optional);
   if (output === undefined) return;
   const values = parseEnv(output);
   const api = values.API_URL ?? values.SUPABASE_URL;
@@ -169,7 +184,9 @@ export function stackSettings({runtime,projectId}, optional = false) {
   const publicKey = values.PUBLISHABLE_KEY ?? values.ANON_KEY;
   const serviceKey = values.SECRET_KEY ?? values.SERVICE_ROLE_KEY;
   const ownsPort = (name,port) => {
-    const binding = spawnSync(runtime,["port","supabase_" + name + "_" + projectId],{encoding:"utf8"});
+    const binding = spawnSync(runtime.command,["port","supabase_" + name + "_" + projectId],{
+      encoding:"utf8",env:runtimeEnv(runtime),
+    });
     return binding.status === 0 && binding.stdout.split(/\r?\n/).some(line =>
       line.endsWith(" -> 127.0.0.1:" + port) || line.endsWith(" -> 0.0.0.0:" + port));
   };
@@ -182,6 +199,8 @@ export function stackSettings({runtime,projectId}, optional = false) {
 }
 
 export function verifySettings(settings, connection) {
+  const saved = savedConnectionHash();
+  if (saved !== undefined && saved !== connectionHash(connection)) throw new Error(connectionChanged);
   if (settings.DEMO_PROJECT_ID && Object.entries(connection).some(([key,value]) => settings[key] !== value)) {
     throw new Error(connectionError);
   }
@@ -196,15 +215,15 @@ export function writeDemoSettings(connection) {
   const hash = connectionHash(settings);
   const saved = savedConnectionHash();
   if (saved === undefined) writeFileSync(connectionFile,hash,{flag:"wx",mode:0o600});
-  else if (saved !== hash) throw new Error(connectionError);
+  else if (saved !== hash) throw new Error(connectionChanged);
   writeFileSync(envFile,Object.entries(settings).map(([key,value]) => key+"="+value+"\n").join(""),{flag:"wx",mode:0o600});
   return settings;
 }
 
-export function assertDemoPortsFree(ports = databasePorts) {
-  return Promise.all(ports.map(port => new Promise((accept,reject) => {
+export function assertDemoPortsFree() {
+  return Promise.all(databasePorts.map(port => new Promise((accept,reject) => {
     const listener = createServer();
     listener.once("error",() => reject(new Error("Demo port " + port + " is unavailable. Stop the service using it and retry.")));
-    listener.listen(port,"127.0.0.1",() => listener.close(accept));
+    listener.listen(port,() => listener.close(accept));
   })));
 }
