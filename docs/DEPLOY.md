@@ -7,11 +7,11 @@
 
 ## Run it locally
 
-Use a macOS or Linux shell for these commands. The Docker profile used by CI runs on Ubuntu.
+Use a macOS or Linux shell for these commands. The Docker profile used by CI runs on Ubuntu. For Podman, start the local API service and use `DOCKER_HOST` to select its Unix socket. Clear any `CONTAINER_HOST` or `CONTAINER_CONNECTION` settings that select a different endpoint. [Podman API service](https://docs.podman.io/en/latest/markdown/podman-system-service.1.html)
 
 1. Install Node 24, npm, and a local Docker-compatible container runtime. Start the runtime. Clone this GitHub repository into a separate demo checkout. From its root, use a clean shell with application, hosted provider, and HTTP proxy variables unset.
 2. Run `npm ci`, then `node scripts/local.mjs`. It creates a disposable Supabase project for this checkout under the ignored `.supabase-demo/` directory, seeds fictional records, and writes the ignored `.env.local` without displaying keys. A new demo stack needs ports 55320–55324, 55327, and 55328 available. Move aside an older demo or hosted `.env.local` before setup and keep that installation's data in its original project.
-3. Run `npm run demo:dev`. Visit `http://127.0.0.1:3000`, open the workspace, and sign in as `owner@example.test` with `LocalDemo-2026!`. These are local-only synthetic credentials. The sample vendor account is `vendor@example.test` with the same demo password.
+3. With port 3000 free, run `npm run demo:dev`. Visit `http://127.0.0.1:3000`, open the workspace, and sign in as `owner@example.test` with `LocalDemo-2026!`. These are local-only synthetic credentials. The sample vendor account is `vendor@example.test` with the same demo password.
 4. Stop the demo app server, then run `npm run check`, `npm run test:db`, and `PLAYWRIGHT_CHROME=1 npm run test:e2e` with desktop Chrome installed. For Playwright Chromium instead, install it with `npx playwright install chromium` and use `npm run test:e2e`. The tests verify the owned Supabase stack and run their own app server on port 3000. They use real local Supabase and simulated providers.
 5. To reset this checkout's disposable demo using its current migrations, run `npm run db:reset` and then `npm run demo:seed`. Save any demo edits you want to keep first. Run `npm run demo:stop` from this checkout to stop its dedicated stack, including after an interrupted setup. Stop the stack before removing the checkout or its generated `.supabase-demo/` directory.
 

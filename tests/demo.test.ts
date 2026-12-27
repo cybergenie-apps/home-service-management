@@ -32,6 +32,7 @@ function fixture(t:TestContext,runtime = "docker") {
     const migrations = args.includes("reset") ? fs.readdirSync("supabase/migrations") : undefined;
     fs.appendFileSync(process.env.DEMO_TEST_CALLS, JSON.stringify({
       cwd:process.cwd(),args,migrations,host:process.env.DOCKER_HOST,context:process.env.DOCKER_CONTEXT,
+      containerHost:process.env.CONTAINER_HOST,
     }) + "\\n");
     if (args.includes("status")) {
       if (process.env.DEMO_TEST_STOPPED === "1") process.exit(1);
@@ -44,6 +45,7 @@ function fixture(t:TestContext,runtime = "docker") {
   executable(runtime,`
     const [command,name] = process.argv.slice(2);
     if (command === "port") {
+      if (process.env.DEMO_TEST_PORT_HOST && process.env.CONTAINER_HOST !== process.env.DEMO_TEST_PORT_HOST) process.exit(1);
       console.log(name.startsWith("supabase_kong_") ? "8000/tcp -> 0.0.0.0:55321" : "5432/tcp -> 0.0.0.0:55322");
     } else if (command === "system") {
       console.log(JSON.stringify([{URI:"unix:///tmp/demo-test-podman.sock",Default:true}]));
@@ -61,7 +63,7 @@ function fixture(t:TestContext,runtime = "docker") {
   return {
     root, dir, config, envFile:join(root,".env.local"), runNode,
     run:(args:string[],overrides?:Record<string,string>) => runNode([setup,...args],overrides),
-    calls:():{cwd:string;args:string[];migrations?:string[];host?:string;context?:string}[] =>
+    calls:():{cwd:string;args:string[];migrations?:string[];host?:string;context?:string;containerHost?:string}[] =>
       existsSync(calls) ? readFileSync(calls,"utf8").trim().split("\n").map(line => JSON.parse(line)) : [],
   };
 }
@@ -220,6 +222,15 @@ test("setup pins Supabase to the verified Docker socket",platform,t => {
   assert.equal(result.status,0,result.stderr);
   assert.ok(site.calls().length);
   assert.ok(site.calls().every(call => call.host === "unix:///tmp/demo-test-docker.sock" && !call.context));
+});
+
+test("setup pins Supabase and the ownership probe to the same Podman socket",platform,t => {
+  const site = fixture(t,"podman");
+  const socket = "unix:///tmp/demo-test-podman.sock";
+  const result = site.run(["start"],{DEMO_TEST_PORT_HOST:socket});
+  assert.equal(result.status,0,result.stderr);
+  assert.ok(site.calls().length);
+  assert.ok(site.calls().every(call => call.host === socket && call.containerHost === socket));
 });
 
 test("setup refuses inconsistent or nonlocal runtime overrides",platform,t => {

@@ -86,12 +86,11 @@ function localRuntime() {
       let connections;
       try { connections = JSON.parse(podman.stdout) ?? []; } catch { connections = null; }
       if (Array.isArray(connections)) {
-        const selected = connections.find(item => process.env.CONTAINER_CONNECTION ?
-          item.Name === process.env.CONTAINER_CONNECTION : item.Default);
-        const addresses = [process.env.CONTAINER_HOST,selected?.URI].filter(Boolean);
-        if ((!process.env.CONTAINER_CONNECTION || selected) && (!host || host === addresses[0]) && addresses.every(address =>
-          address.startsWith("unix:///") || /^ssh:\/\/(?:[^/@]+@)?(?:127\.0\.0\.1|localhost):\d+(?:\/|$)/.test(address))) {
-          return {command:"podman",env:{DOCKER_CONTEXT:""}};
+        const connection = process.env.CONTAINER_CONNECTION;
+        const selected = connections.find(item => connection ? item.Name === connection : item.Default);
+        const endpoint = process.env.CONTAINER_HOST || host || selected?.URI;
+        if (endpoint?.startsWith("unix:///") && (!host || host === endpoint) && (!connection || selected?.URI === endpoint)) {
+          return {command:"podman",env:{DOCKER_HOST:endpoint,DOCKER_CONTEXT:"",CONTAINER_HOST:endpoint,CONTAINER_CONNECTION:""}};
         }
       }
     }
